@@ -524,9 +524,7 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
       items: [
         { id: "outlets", label: "Outlets (5)", icon: Store },
         { id: "inventory", label: "Inventory", icon: Boxes },
-        { id: "riders", label: "Delivery Partners", icon: Bike },
         { id: "shipments", label: "Shadowfax 360", icon: Truck },
-        { id: "tracking", label: "Live Rider Tracking", icon: MapPinned },
       ],
     },
     {
@@ -1356,8 +1354,23 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                   </span>
                 </div>
 
-                <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-[11px] text-amber-900">
-                  <strong>Provider Permission Notice:</strong> Forward Order Creation currently requires activation from Shadowfax 360 support (last live staging probe returned <code>HTTP 403</code>). Real customer bookings remain blocked until Indore outlet locations are verified and provider permissions are active.
+                <div
+                  className={`rounded-2xl border px-4 py-3 text-[11px] ${
+                    sfxStatus?.configured
+                      ? "border-[#15803d]/25 bg-[#f0fdf4] text-[#14532d]"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  {sfxStatus?.configured ? (
+                    <>
+                      <strong>Shadowfax 360 Connected:</strong> Real staging Forward Order Creation, tracking, and cancellation are active on{" "}
+                      <span className="font-mono">{sfxStatus?.baseUrl}</span>. Real customer bookings remain gated until Indore outlet locations are verified.
+                    </>
+                  ) : (
+                    <>
+                      <strong>Configuration Required:</strong> Set <code>SHADOWFAX_API_TOKEN</code> in backend environment to enable Shadowfax 360 bookings.
+                    </>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1393,6 +1406,7 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                           const { data } = await api.post("/api/shadowfax/test-booking");
                           setSfxServiceResult({ ok: true, testBooking: data });
                           flash(data?.message || "Staging test booking succeeded!");
+                          loadTabData("shipments");
                         } catch (err) {
                           setSfxServiceResult({
                             ok: false,

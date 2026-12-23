@@ -6,6 +6,7 @@ const parseOrigins = () => {
   const raw = [
     process.env.FRONTEND_URL,
     ...(process.env.ALLOWED_ORIGINS || "").split(","),
+    "https://rg-biryani-king.onrender.com",
     "http://localhost:5173",
     "http://127.0.0.1:5173",
   ]

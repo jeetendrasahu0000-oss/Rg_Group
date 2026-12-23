@@ -26,16 +26,23 @@ router.patch("/notifications/read", markNotificationsRead);
 // Authorized live order tracking snapshot
 router.get("/orders/:orderId/tracking", getOrderTracking);
 
-// Delivery partner endpoints
-router.get("/me", authorize("delivery_partner", "admin", "super_admin"), getRiderProfile);
-router.patch("/availability", authorize("delivery_partner"), toggleAvailability);
-router.get("/assignments", authorize("delivery_partner"), getRiderAssignments);
-router.post("/assignments/:id/respond", authorize("delivery_partner"), respondToAssignment);
-router.patch("/orders/:orderId/status", authorize("delivery_partner"), updateDeliveryStatus);
-router.post("/orders/:orderId/delivery-otp", authorize("customer", "admin", "super_admin", "outlet_manager"), regenerateDeliveryOtp);
-router.post("/orders/:orderId/location", authorize("delivery_partner"), postRiderLocation);
+// Shadowfax-only delivery policy: own-rider mutation endpoints return 410 Gone
+const ownRiderDisabled = (_req, res) =>
+  res.status(410).json({
+    success: false,
+    message: "RG Biryani King uses Shadowfax-only delivery. In-house rider workflows are disabled.",
+  });
 
-// Admin / Outlet manager assignment endpoints
+// Delivery partner endpoints (disabled — Shadowfax handles all deliveries)
+router.get("/me", authorize("admin", "super_admin"), getRiderProfile);
+router.patch("/availability", ownRiderDisabled);
+router.get("/assignments", ownRiderDisabled);
+router.post("/assignments/:id/respond", ownRiderDisabled);
+router.patch("/orders/:orderId/status", ownRiderDisabled);
+router.post("/orders/:orderId/delivery-otp", authorize("customer", "admin", "super_admin", "outlet_manager"), regenerateDeliveryOtp);
+router.post("/orders/:orderId/location", ownRiderDisabled);
+
+// Admin / Outlet manager endpoints (legacy partner read preserved; manual own-rider assign disabled)
 router.get(
   "/admin/partners",
   authorize("admin", "super_admin", "outlet_manager"),
@@ -44,7 +51,7 @@ router.get(
 router.post(
   "/admin/assign",
   authorize("admin", "super_admin", "outlet_manager"),
-  adminAssignOrder
+  ownRiderDisabled
 );
 
 module.exports = router;

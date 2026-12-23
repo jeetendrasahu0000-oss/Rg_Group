@@ -426,23 +426,34 @@ const runStagingTestBooking = async (req, res) => {
   if (!cfg.isStaging) {
     return sendError(res, "Staging test booking is disabled in production mode.", 403);
   }
+  const body = req.body || {};
   const clientOrderId = `test_probe_${Date.now()}`;
+  const amount = Math.max(1, Number(body.amount) || 249);
+  const paymentMode = String(body.paymentMode || "prepaid").toLowerCase() === "cod" ? "cod" : "prepaid";
+  const destPincode = Number(String(body.pincode || "560102").replace(/\D/g, "")) || 560102;
+  const destName = String(body.customerName || "Test Staging Receiver").trim().slice(0, 80);
+  const destContact = String(body.contact || "9876543210").replace(/\D/g, "").slice(-10) || "9876543210";
+  const destAddress = String(body.address || "123 Test Staging Road, HSR Layout").trim().slice(0, 200);
+  const destCity = String(body.city || "Bangalore").trim().slice(0, 60);
+  const destState = String(body.state || "Karnataka").trim().slice(0, 60);
+  const itemName = String(body.itemName || "Royal Paneer Dum Biryani (Staging Test)").trim().slice(0, 120);
+
   const payload = {
     order_details: {
       client_order_id: clientOrderId,
-      payment_mode: "prepaid",
-      cod_amount: 0,
-      product_value: 249,
-      total_amount: 249,
+      payment_mode: paymentMode,
+      cod_amount: paymentMode === "cod" ? amount : 0,
+      product_value: amount,
+      total_amount: amount,
       actual_weight: 0.5,
     },
     customer_details: {
-      name: "Test Staging Receiver",
-      contact: "9876543210",
-      address_line_1: "123 Test Staging Road, HSR Layout",
-      pincode: 560102,
-      city: "Bangalore",
-      state: "Karnataka",
+      name: destName,
+      contact: destContact,
+      address_line_1: destAddress,
+      pincode: destPincode,
+      city: destCity,
+      state: destState,
     },
     pickup_details: {
       pickup_type: "seller",
@@ -462,8 +473,8 @@ const runStagingTestBooking = async (req, res) => {
     product_details: [
       {
         sku_id: "test_item_1",
-        sku_name: "Royal Paneer Dum Biryani (Staging Test)",
-        price: 249,
+        sku_name: itemName,
+        price: amount,
         quantity: 1,
       },
     ],
@@ -471,13 +482,44 @@ const runStagingTestBooking = async (req, res) => {
 
   try {
     const created = await createForwardOrder(payload);
+    // Persist strictly as a separate TEST shipment record in MongoDB (never mixes with real customer orders)
+    const outlet = await Outlet.findOne({ isActive: true }).select("_id").lean();
+    let shipment = null;
+    if (outlet?._id) {
+      shipment = await ShadowfaxShipment.create({
+        orderId: new mongoose.Types.ObjectId(),
+        orderNumber: clientOrderId,
+        outletId: outlet._id,
+        clientOrderId,
+        awbNumber: created.awbNumber,
+        sfxOrderId: created.sfxOrderId ? String(created.sfxOrderId) : null,
+        trackingUrl: created.trackingUrl || "",
+        environment: "staging",
+        isTestBooking: true,
+        bookedBy: req.user?.id || null,
+        status: "BOOKED",
+        rawCreateResponse: safePayload(created.raw || created),
+        requestHistory: [
+          {
+            action: "TEST_CREATE",
+            success: true,
+            httpStatus: 200,
+            clientOrderId,
+            message: "TEST ORDER – NOT A REAL CUSTOMER ORDER",
+          },
+        ],
+      });
+    }
     return sendSuccess(res, {
       ok: true,
+      isTestOrder: true,
+      label: "TEST ORDER – NOT A REAL CUSTOMER ORDER",
       clientOrderId,
       awbNumber: created.awbNumber,
       sfxOrderId: created.sfxOrderId,
       trackingUrl: created.trackingUrl,
-    }, "Staging test shipment created! Forward Order Creation is now enabled.");
+      shipment,
+    }, "Staging test shipment created & saved! Forward Order Creation is enabled.");
   } catch (apiErr) {
     const formatted = formatProviderError(apiErr);
     return sendError(res, formatted.message, formatted.httpStatus, {

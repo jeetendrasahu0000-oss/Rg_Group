@@ -120,12 +120,12 @@ function App() {
                     }
                   />
 
-                  {/* Protected Delivery Partner Route */}
+                  {/* Shadowfax-only delivery: legacy /delivery redirects into Central Admin Shadowfax 360 */}
                   <Route
                     path="/delivery"
                     element={
-                      <ProtectedRoute allowedRoles={["delivery_partner", "admin", "super_admin"]}>
-                        <DeliveryDashboard />
+                      <ProtectedRoute allowedRoles={["admin", "super_admin", "outlet_manager"]}>
+                        <AdminDashboard initialSection="shipments" />
                       </ProtectedRoute>
                     }
                   />
