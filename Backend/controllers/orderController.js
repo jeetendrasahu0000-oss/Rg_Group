@@ -9,6 +9,7 @@ const { validateIndianPincode } = require("../services/routingService");
 const { isOutletOpenNowIST } = require("../utils/outletHours");
 const { env } = require("../config/env");
 const { ensureInvoiceForOrder } = require("../services/invoiceService");
+const { sendAdminNewOrderEmail } = require("../services/web3formsService");
 const { sendNewOrderPush, sendCustomerOrderPush } = require("../services/pushService");
 
 const generateOrderNumber = () => {
@@ -444,6 +445,7 @@ const createOrder = async (req, res, next) => {
       ensureInvoiceForOrder(order).catch(() => {});
       sendNewOrderPush(order).catch(() => {});
       sendCustomerOrderPush(order, "ORDER_PLACED").catch(() => {});
+      sendAdminNewOrderEmail(order, outlet).catch(() => {});
     }
 
     return sendSuccess(
