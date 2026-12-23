@@ -13,10 +13,13 @@ import {
   Map as MapIcon,
   ExternalLink,
   Loader2,
+  PenLine,
+  Trash2,
 } from "lucide-react";
 
 import Header from "../components/Header";
 import Footer from "../components/Footer";
+import ActionMenu from "../components/admin/ActionMenu";
 import api from "../services/api";
 import { useCart } from "../context/CartContext";
 import { useAuth } from "../context/AuthContext";
@@ -29,6 +32,8 @@ const Checkout = () => {
   const [addresses, setAddresses] = useState([]);
   const [selectedAddressId, setSelectedAddressId] = useState("");
   const [showNewAddr, setShowNewAddr] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState(null);
+  const [addrNotice, setAddrNotice] = useState("");
   const [addrForm, setAddrForm] = useState({
     label: "Home",
     recipientName: user?.name || "",
@@ -157,22 +162,87 @@ const Checkout = () => {
     );
   };
 
+  const handleEditAddress = (addr) => {
+    setError("");
+    setAddrNotice("");
+    const coords = addr?.location?.coordinates;
+    const lng = Array.isArray(coords) && coords.length === 2 ? coords[0] : addr.longitude ?? null;
+    const lat = Array.isArray(coords) && coords.length === 2 ? coords[1] : addr.latitude ?? null;
+    setEditingAddressId(addr._id);
+    setAddrForm({
+      label: addr.label || "Home",
+      recipientName: addr.recipientName || user?.name || "",
+      phone: addr.phone || user?.mobile || "",
+      houseFlat: addr.houseFlat || "",
+      streetArea: addr.streetArea || "",
+      landmark: addr.landmark || "",
+      city: addr.city || "Indore",
+      state: addr.state || "Madhya Pradesh",
+      pincode: String(addr.pincode || ""),
+      latitude: lat,
+      longitude: lng,
+      source: addr.locationSource || addr.source || "MANUAL",
+      isDefault: Boolean(addr.isDefault),
+    });
+    setShowMapPreview(lat != null && lng != null);
+    setShowNewAddr(true);
+  };
+
+  const handleDeleteAddress = async (addr) => {
+    setError("");
+    setAddrNotice("");
+    try {
+      await api.delete(`/api/profile/addresses/${addr._id}`);
+      const wasSelected = selectedAddressId === addr._id;
+      if (wasSelected) {
+        setSelectedAddressId("");
+        setQuote(null);
+      }
+      if (editingAddressId === addr._id) {
+        setEditingAddressId(null);
+        setShowNewAddr(false);
+      }
+      await loadAddresses();
+      setAddrNotice(
+        wasSelected
+          ? "Address deleted. Please select another delivery address."
+          : "Address deleted."
+      );
+    } catch (err) {
+      setError(err.userMessage || "Could not delete address.");
+    }
+  };
+
   const handleSaveAddress = async (e) => {
     e.preventDefault();
     setError("");
+    setAddrNotice("");
     const pin = String(addrForm.pincode || "").replace(/\D/g, "");
     if (!/^[1-9]\d{5}$/.test(pin)) {
       setError("Please enter a valid 6-digit Indian PIN code.");
       return;
     }
     try {
-      const { data } = await api.post("/api/profile/addresses", {
-        ...addrForm,
-        pincode: pin,
-      });
-      setShowNewAddr(false);
-      await loadAddresses();
-      if (data.address?._id) setSelectedAddressId(data.address._id);
+      if (editingAddressId) {
+        await api.patch(`/api/profile/addresses/${editingAddressId}`, {
+          ...addrForm,
+          pincode: pin,
+        });
+        setShowNewAddr(false);
+        setEditingAddressId(null);
+        await loadAddresses();
+        setSelectedAddressId(editingAddressId);
+        setAddrNotice("Address updated successfully.");
+      } else {
+        const { data } = await api.post("/api/profile/addresses", {
+          ...addrForm,
+          pincode: pin,
+        });
+        setShowNewAddr(false);
+        await loadAddresses();
+        if (data.address?._id) setSelectedAddressId(data.address._id);
+        setAddrNotice("Address saved.");
+      }
     } catch (err) {
       setError(err.userMessage || "Could not save address.");
     }
@@ -296,7 +366,10 @@ const Checkout = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowNewAddr((v) => !v)}
+                    onClick={() => {
+                      setEditingAddressId(null);
+                      setShowNewAddr((v) => !v);
+                    }}
                     className="inline-flex items-center gap-1 rounded-full bg-[#fff5f3] px-3 py-1.5 text-xs font-medium text-[#790d16]"
                   >
                     <Plus className="h-3.5 w-3.5" /> New Address
@@ -324,34 +397,68 @@ const Checkout = () => {
                 </div>
               )}
 
+              {addrNotice && (
+                <div className="mb-3 rounded-xl border border-[#15803d]/25 bg-[#f0fdf4] px-3 py-2 text-xs font-medium text-[#15803d]">
+                  {addrNotice}
+                </div>
+              )}
+
               {addresses.length > 0 && (
                 <div className="grid gap-3 sm:grid-cols-2">
                   {addresses.map((addr) => (
-                    <label
+                    <div
                       key={addr._id}
+                      onClick={() => setSelectedAddressId(addr._id)}
                       className={`cursor-pointer rounded-2xl border p-3.5 text-xs transition ${
                         selectedAddressId === addr._id
                           ? "border-[#790d16] bg-[#fff5f3] ring-2 ring-[#790d16]/15"
-                          : "border-[#790d16]/12 bg-white"
+                          : "border-[#790d16]/12 bg-white hover:border-[#790d16]/30"
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-[#790d16]">{addr.label}</span>
-                        <input
-                          type="radio"
-                          name="address"
-                          checked={selectedAddressId === addr._id}
-                          onChange={() => setSelectedAddressId(addr._id)}
-                          className="accent-[#790d16]"
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name="address"
+                            checked={selectedAddressId === addr._id}
+                            onChange={() => setSelectedAddressId(addr._id)}
+                            className="accent-[#790d16]"
+                          />
+                          <span className="font-semibold text-[#790d16]">{addr.label}</span>
+                          {addr.isDefault && (
+                            <span className="rounded-full bg-[#15803d]/12 px-2 py-0.5 text-[9px] font-bold text-[#15803d]">
+                              Default
+                            </span>
+                          )}
+                        </div>
+                        <ActionMenu
+                          label={`Actions for ${addr.label} address`}
+                          items={[
+                            {
+                              id: "edit",
+                              label: "Edit Address",
+                              icon: PenLine,
+                              onClick: () => handleEditAddress(addr),
+                            },
+                            {
+                              id: "delete",
+                              label: "Delete Address",
+                              icon: Trash2,
+                              danger: true,
+                              confirmTitle: "Delete Saved Address?",
+                              confirmMessage: "Are you sure you want to delete this saved address?",
+                              onClick: () => handleDeleteAddress(addr),
+                            },
+                          ]}
                         />
                       </div>
-                      <p className="mt-1 font-medium text-[#33221c]">
+                      <p className="mt-1.5 font-medium text-[#33221c]">
                         {addr.houseFlat}, {addr.streetArea}
                       </p>
                       <p className="text-[#33221c]/65">
                         {addr.city} - {addr.pincode}
                       </p>
-                    </label>
+                    </div>
                   ))}
                 </div>
               )}
@@ -427,9 +534,23 @@ const Checkout = () => {
                   <input required placeholder="City" value={addrForm.city} onChange={(e) => setAddrForm({ ...addrForm, city: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
                   <input required placeholder="State" value={addrForm.state} onChange={(e) => setAddrForm({ ...addrForm, state: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
                   <input required maxLength={6} placeholder="6-digit PIN Code" value={addrForm.pincode} onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
-                  <button type="submit" className="sm:col-span-2 rounded-xl bg-[#790d16] py-2.5 text-xs font-semibold text-white hover:bg-[#5a0a11]">
-                    Save &amp; Use This Address
-                  </button>
+                  <div className="flex gap-2 sm:col-span-2">
+                    <button type="submit" className="flex-1 rounded-xl bg-[#790d16] py-2.5 text-xs font-semibold text-white hover:bg-[#5a0a11]">
+                      {editingAddressId ? "Save Changes" : "Save & Use This Address"}
+                    </button>
+                    {editingAddressId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingAddressId(null);
+                          setShowNewAddr(false);
+                        }}
+                        className="rounded-xl border border-[#790d16]/25 bg-white px-4 py-2.5 text-xs font-medium text-[#33221c]"
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
                 </form>
               )}
             </div>

@@ -9,7 +9,9 @@ const COLLECTIONS = [
     subtitle: "Paneer, Mushroom & Soya Chaap sealed slow with aged basmati.",
     to: "/menu?category=paneer-biryani",
     badge: "Most Ordered",
-    gradient: "from-[#4a070d] via-[#790d16] to-[#991b1b]",
+    gradient: "from-[#4a070d]/92 via-[#790d16]/78 to-[#991b1b]/65",
+    image:
+      "https://res.cloudinary.com/dewhtrvvu/image/upload/v1797926826/rg-biryani-king/products/royal-paneer-dum-biryani.jpg",
     Icon: Flame,
   },
   {
@@ -17,7 +19,9 @@ const COLLECTIONS = [
     subtitle: "Pure A2 desi cow ghee & velvety makhani comfort biryanis.",
     to: "/menu?category=ghee-biryani",
     badge: "Chef Reserve",
-    gradient: "from-[#7c2d12] via-[#b45309] to-[#d97706]",
+    gradient: "from-[#7c2d12]/92 via-[#b45309]/76 to-[#d97706]/62",
+    image:
+      "https://res.cloudinary.com/dewhtrvvu/image/upload/v1797926828/rg-biryani-king/products/desi-ghee-nawabi-biryani.jpg",
     Icon: Sparkles,
   },
   {
@@ -25,7 +29,9 @@ const COLLECTIONS = [
     subtitle: "Crispy ghee dosas, fluffy podi idlis & chilled kesar lassis.",
     to: "/menu?category=dosa",
     badge: "All-Day Veg",
-    gradient: "from-[#14532d] via-[#15803d] to-[#0f766e]",
+    gradient: "from-[#14532d]/92 via-[#15803d]/76 to-[#0f766e]/62",
+    image:
+      "https://res.cloudinary.com/dewhtrvvu/image/upload/v1797926900/rg-biryani-king/products/crisp-mysore-masala-dosa.jpg",
     Icon: Coffee,
   },
 ];
@@ -56,8 +62,19 @@ const BiryaniCollections = () => {
               >
                 <Link
                   to={col.to}
-                  className={`group relative flex h-56 flex-col justify-between overflow-hidden rounded-3xl bg-gradient-to-br ${col.gradient} p-6 text-white shadow-[0_14px_34px_rgba(51,34,28,0.16)] transition hover:-translate-y-1`}
+                  className="group relative flex h-56 flex-col justify-between overflow-hidden rounded-3xl p-6 text-white shadow-[0_14px_34px_rgba(51,34,28,0.16)] transition hover:-translate-y-1"
                 >
+                  {/* Transparent food background image */}
+                  <img
+                    src={col.image}
+                    alt={col.title}
+                    loading="lazy"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-55 transition duration-500 group-hover:scale-105"
+                  />
+                  {/* Translucent brand gradient overlay for crisp text readability */}
+                  <div
+                    className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${col.gradient}`}
+                  />
                   <div className="pointer-events-none absolute -right-8 -top-8 h-36 w-36 rounded-full bg-white/15 blur-2xl transition group-hover:scale-125" />
 
                   <div className="relative z-10 flex items-center justify-between">
