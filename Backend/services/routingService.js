@@ -206,10 +206,53 @@ const evaluateDeliverySlab = ({
   };
 };
 
+const PIN_CACHE = new Map();
+const PIN_CACHE_TTL_MS = 30 * 60 * 1000;
+
+/**
+ * Validates an Indian postal PIN code (format + real India Post lookup).
+ * Never treats every 6-digit number as valid.
+ */
+const validateIndianPincode = async (rawPin) => {
+  const pin = String(rawPin || "").trim();
+  if (!/^[1-9]\d{5}$/.test(pin)) {
+    return { valid: false, reason: "INVALID_PINCODE", message: "Please enter a valid 6-digit Indian PIN code." };
+  }
+  const cached = PIN_CACHE.get(pin);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  try {
+    const { data } = await axios.get(`https://api.postalpincode.in/pincode/${pin}`, { timeout: 4500 });
+    const first = Array.isArray(data) ? data[0] : null;
+    if (first && first.Status === "Success" && Array.isArray(first.PostOffice) && first.PostOffice.length > 0) {
+      const po = first.PostOffice[0];
+      const val = {
+        valid: true,
+        pincode: pin,
+        district: po.District || "",
+        state: po.State || "",
+        area: po.Name || "",
+      };
+      PIN_CACHE.set(pin, { value: val, expiresAt: Date.now() + PIN_CACHE_TTL_MS });
+      return val;
+    }
+    const invalid = { valid: false, reason: "UNKNOWN_PINCODE", message: `PIN code ${pin} was not found in Indian postal records.` };
+    PIN_CACHE.set(pin, { value: invalid, expiresAt: Date.now() + PIN_CACHE_TTL_MS });
+    return invalid;
+  } catch {
+    return {
+      valid: false,
+      reason: "PINCODE_SERVICE_UNAVAILABLE",
+      message: "Could not verify PIN code right now. Please try again shortly.",
+    };
+  }
+};
+
 module.exports = {
   DEFAULT_INDORE_SLABS,
   DEFAULT_MAX_AUTO_DELIVERY_KM,
   haversineKm,
   getRoadDistance,
   evaluateDeliverySlab,
+  validateIndianPincode,
 };

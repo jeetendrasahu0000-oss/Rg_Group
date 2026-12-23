@@ -5,6 +5,7 @@ const { Cart, Order, Payment, Address, Inventory, Coupon, ORDER_STATUSES } = req
 const { sendSuccess, sendError } = require("../utils/apiResponse");
 const { resolveEligibleOutlet, calculateCartPricing } = require("../services/checkoutService");
 const { getIO } = require("../sockets");
+const { validateIndianPincode } = require("../services/routingService");
 const { env } = require("../config/env");
 const { ensureInvoiceForOrder } = require("../services/invoiceService");
 const { sendNewOrderPush, sendCustomerOrderPush } = require("../services/pushService");
@@ -194,16 +195,50 @@ const createOrder = async (req, res, next) => {
       );
     }
 
-    if (computed.pricing.deliveryRequiresApproval) {
+    if (computed.pricing.deliveryRequiresApproval || (Number.isFinite(computed.pricing.deliveryDistanceKm) && computed.pricing.deliveryDistanceKm > 10)) {
       return sendError(
         res,
         computed.pricing.deliveryUnavailableReason ||
-          "Delivery distance exceeds 10 km. Admin approval is required before placing this order.",
+          "Sorry! Your location is outside our 10 KM delivery area.",
         422,
         {
+          serviceable: false,
+          reason: "OUTSIDE_DELIVERY_RADIUS",
           deliveryRequiresApproval: true,
           deliveryDistanceKm: computed.pricing.deliveryDistanceKm,
-          maxAutoDeliveryKm: computed.pricing.maxAutoDeliveryKm,
+          maxAutoDeliveryKm: 10,
+        }
+      );
+    }
+
+    // Strict backend PIN validation (format + real India Post lookup)
+    const pinCheck = await validateIndianPincode(address.pincode);
+    if (!pinCheck.valid) {
+      return sendError(res, pinCheck.message, 422, {
+        serviceable: false,
+        reason: pinCheck.reason,
+      });
+    }
+
+    // Strict verified outlet & real road-distance enforcement (no straight-line bypass)
+    if (outlet.locationVerified === false || (outlet.locationStatus && outlet.locationStatus !== "VERIFIED")) {
+      return sendError(res, "Selected outlet location is pending verification. Live ordering is paused.", 422, {
+        serviceable: false,
+        reason: "OUTLET_UNVERIFIED",
+      });
+    }
+    if (
+      computed.pricing.deliveryDistanceKm === null ||
+      computed.pricing.deliveryDistanceSource === "HAVERSINE_FALLBACK" ||
+      computed.pricing.deliveryDistanceSource === "LOCATION_REQUIRED"
+    ) {
+      return sendError(
+        res,
+        "Location verification unavailable. Please confirm your exact delivery address before ordering.",
+        422,
+        {
+          serviceable: false,
+          reason: "ROUTING_UNAVAILABLE",
         }
       );
     }
