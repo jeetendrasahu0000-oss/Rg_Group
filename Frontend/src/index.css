@@ -1,0 +1,69 @@
+@import "tailwindcss";
+
+/* DAFORA FONT */
+@font-face {
+  font-family: "Dafora";
+  src: url("./assets/fonts/Dafora.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* GLOBAL STYLING (layer ke andar, taaki Tailwind utilities override na hon) */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+    font-weight: 400;
+    color: #33221c;
+    min-height: 100vh;
+    /* glass effect ke liye halka gradient */
+    background: linear-gradient(180deg, #fff5f3 0%, #fdeee6 55%, #fffdf8 100%);
+    background-attachment: fixed;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    letter-spacing: -0.025em;
+  }
+
+  button,
+  input,
+  textarea,
+  select,
+  a {
+    font-family: inherit;
+  }
+
+  button {
+    cursor: pointer;
+  }
+
+  img {
+    max-width: 100%;
+  }
+
+  /* mobile bottom nav ke liye jagah */
+  @media (max-width: 1023px) {
+    body {
+      padding-bottom: 110px;
+    }
+  }
+}
+
+/* Clean hidden scrollbar utility for horizontal chip rows */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="canonical" href="https://rgbiryaniking.com/" />
+    <meta name="theme-color" content="#790d16" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="RG Biryani" />
+
+    <title>RG Biryani King | 100% Pure Veg Royal Biryani Delivery</title>
+    <meta
+      name="description"
+      content="Order 100% Pure Vegetarian Paneer Biryani, Mushroom Biryani, Ghee Biryani, Dosa, Idli, Lassi & Royal Thalis from RG Biryani King. Automatic nearest-outlet delivery across 5 outlets."
+    />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="RG Biryani King | 100% Pure Veg Royal Biryani" />
+    <meta
+      property="og:description"
+      content="Handcrafted 100% pure vegetarian biryani delivered hot with live rider tracking and royal loyalty rewards."
+    />
+    <meta property="og:url" content="https://rgbiryaniking.com/" />
+    <meta property="og:site_name" content="RG Biryani King" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="RG Biryani King | 100% Pure Veg Royal Biryani" />
+    <meta
+      name="twitter:description"
+      content="Order royal pure vegetarian biryanis, dosas, lassis and thalis from 5 outlets with live tracking."
+    />
+
+    <!-- JSON-LD Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "Restaurant",
+        "name": "RG Biryani King",
+        "servesCuisine": ["Pure Vegetarian", "Indian", "Biryani", "South Indian"],
+        "priceRange": "₹₹",
+        "url": "https://rgbiryaniking.com/",
+        "acceptsReservations": "False"
+      }
+    </script>
+
+    <!-- Google Fonts: Plus Jakarta Sans -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <!-- Google Identity Services -->
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+
+    <!-- Razorpay Checkout (Test/Live public script - no secrets) -->
+    <script src="https://checkout.razorpay.com/v1/checkout.js" async defer></script>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

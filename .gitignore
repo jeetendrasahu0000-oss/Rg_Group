@@ -1,0 +1,86 @@
+# ==============================================================================
+# RG BIRYANI KING — ROOT .gitignore
+# Protects environment secrets, dependencies, builds, local DBs & temp files.
+# ==============================================================================
+
+# Environment files (NEVER commit real secrets)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+Frontend/node_modules/
+Backend/node_modules/
+
+# Build outputs
+dist/
+**/dist/
+build/
+**/build/
+.vite/
+**/.vite/
+Frontend/dist/
+Frontend/.vite/
+
+# Logs
+*.log
+logs/
+**/logs/
+Backend/logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Local development & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Sensitive certificates & private keys
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.cer
+*.jks
+
+# Local databases & backups
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.bak
+*.backup
+*.dump
+Backend/database/*.db
+Backend/database/*.db-journal
+Backend/database/*.db-shm
+Backend/database/*.db-wal
+
+# Uploads, temporary, cache & test artifacts
+uploads/
+Backend/uploads/
+tmp/
+Backend/tmp/
+temp/
+.cache/
+coverage/
+Frontend/coverage/
+playwright-report/
+test-results/
+
+# Legacy tooling caches
+.wrangler/
+**/.wrangler/

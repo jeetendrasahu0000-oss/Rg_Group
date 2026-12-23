@@ -1,0 +1,53 @@
+{
+  "id": "/",
+  "name": "RG Biryani King",
+  "short_name": "RG Biryani",
+  "description": "100% Pure Vegetarian Royal Biryani, Dosa, Idli, Lassi & Thalis delivered fresh across 5 outlets.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#fff5f3",
+  "theme_color": "#790d16",
+  "categories": ["food", "shopping"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Order Menu",
+      "short_name": "Menu",
+      "url": "/menu",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "My Orders & Notifications",
+      "short_name": "Orders",
+      "url": "/profile?tab=notifications",
+      "icons": [{ "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

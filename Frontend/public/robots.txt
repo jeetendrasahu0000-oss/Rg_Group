@@ -1,0 +1,10 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /delivery
+Disallow: /checkout
+Disallow: /profile
+Disallow: /support
+Disallow: /api
+
+Sitemap: https://rgbiryaniking.com/sitemap.xml
