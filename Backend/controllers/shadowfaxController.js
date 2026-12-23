@@ -16,7 +16,17 @@ const {
 const isAdmin = (user) => ["admin", "super_admin"].includes(user?.role);
 
 const formatProviderError = (err) => {
-  const raw = String(err?.message || "");
+  const providerData = err?.shadowfaxResponse || err?.response?.data || null;
+  const providerDetail =
+    providerData?.errors ||
+    providerData?.error ||
+    providerData?.data?.message ||
+    (providerData?.message && providerData.message !== "Failure" ? providerData.message : "");
+  const raw = providerDetail
+    ? typeof providerDetail === "string"
+      ? providerDetail
+      : JSON.stringify(providerDetail)
+    : String(err?.message || "");
   const status = err?.response?.status || err?.statusCode || null;
   if (
     status === 403 ||
