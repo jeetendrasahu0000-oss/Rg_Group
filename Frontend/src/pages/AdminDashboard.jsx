@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   LayoutDashboard,
   ShoppingBag,
@@ -10,6 +10,7 @@ import {
   Boxes,
   Bike,
   MapPinned,
+  MapPin,
   CreditCard,
   ReceiptText,
   Tag,
@@ -193,6 +194,7 @@ const BarChart = ({ data = [], labelKey, valueKey, color = "from-[#790d16] to-[#
 
 const AdminDashboard = ({ initialSection = "dashboard" }) => {
   const { user } = useAuth();
+  const navigate = useNavigate();
   const isSuperAdmin = user?.role === "super_admin";
   const [searchParams, setSearchParams] = useSearchParams();
 
