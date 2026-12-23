@@ -9,6 +9,10 @@ import {
   AlertCircle,
   ArrowLeft,
   ShieldCheck,
+  Navigation,
+  Map as MapIcon,
+  ExternalLink,
+  Loader2,
 } from "lucide-react";
 
 import Header from "../components/Header";
@@ -32,11 +36,19 @@ const Checkout = () => {
     houseFlat: "",
     streetArea: "",
     landmark: "",
-    city: "Raipur",
-    state: "Chhattisgarh",
+    city: "Indore",
+    state: "Madhya Pradesh",
     pincode: "",
+    latitude: null,
+    longitude: null,
+    source: "MANUAL",
     isDefault: true,
   });
+  const [locLoading, setLocLoading] = useState(false);
+  const [locError, setLocError] = useState("");
+  const [locAccuracy, setLocAccuracy] = useState(null);
+  const [showMapPreview, setShowMapPreview] = useState(false);
+  const [quoteError, setQuoteError] = useState("");
 
   const [quote, setQuote] = useState(null);
   const [paymentMethod, setPaymentMethod] = useState("COD");
@@ -71,20 +83,93 @@ const Checkout = () => {
 
   useEffect(() => {
     if (!cart.items?.length) return;
+    setQuoteError("");
     api
       .post("/api/orders/quote", {
         addressId: selectedAddressId || undefined,
         couponCode: cart.couponCode || undefined,
       })
-      .then(({ data }) => setQuote(data.quote))
-      .catch(() => setQuote(null));
+      .then(({ data }) => {
+        setQuote(data.quote);
+        setQuoteError("");
+      })
+      .catch((err) => {
+        setQuote(null);
+        setQuoteError(err?.userMessage || "");
+      });
   }, [selectedAddressId, cart.items?.length, cart.couponCode]);
+
+  const handleUseCurrentLocation = () => {
+    setLocError("");
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setLocError("Geolocation is not supported on this browser. Please enter your address manually.");
+      setShowNewAddr(true);
+      return;
+    }
+    setLocLoading(true);
+    setShowNewAddr(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const { latitude, longitude, accuracy } = pos.coords;
+        setLocAccuracy(Math.round(accuracy || 0));
+        try {
+          const { data } = await api.post("/api/profile/addresses/detect-location", {
+            latitude,
+            longitude,
+          });
+          const d = data?.detected || {};
+          setAddrForm((prev) => ({
+            ...prev,
+            houseFlat: d.houseFlat || prev.houseFlat,
+            streetArea: d.streetArea || prev.streetArea,
+            city: d.city || prev.city,
+            state: d.state || prev.state,
+            pincode: d.pincode || prev.pincode,
+            latitude,
+            longitude,
+            source: "GPS",
+          }));
+          setShowMapPreview(true);
+        } catch (err) {
+          setAddrForm((prev) => ({ ...prev, latitude, longitude, source: "GPS" }));
+          setLocError(
+            err?.userMessage ||
+              "GPS coordinates captured, but address lookup failed. Please fill remaining fields manually."
+          );
+          setShowMapPreview(true);
+        } finally {
+          setLocLoading(false);
+        }
+      },
+      (geoErr) => {
+        setLocLoading(false);
+        if (geoErr.code === 1) {
+          setLocError("Location permission denied. Please allow location access or enter your address manually.");
+        } else if (geoErr.code === 2) {
+          setLocError("Location unavailable right now. Please try again or enter your address manually.");
+        } else if (geoErr.code === 3) {
+          setLocError("Location request timed out. Please retry.");
+        } else {
+          setLocError("Could not detect current location. Please enter address manually.");
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  };
 
   const handleSaveAddress = async (e) => {
     e.preventDefault();
     setError("");
+    const pin = String(addrForm.pincode || "").replace(/\D/g, "");
+    if (!/^[1-9]\d{5}$/.test(pin)) {
+      setError("Please enter a valid 6-digit Indian PIN code.");
+      return;
+    }
     try {
-      const { data } = await api.post("/api/profile/addresses", addrForm);
+      const { data } = await api.post("/api/profile/addresses", {
+        ...addrForm,
+        pincode: pin,
+      });
       setShowNewAddr(false);
       await loadAddresses();
       if (data.address?._id) setSelectedAddressId(data.address._id);
@@ -191,18 +276,53 @@ const Checkout = () => {
           <div className="space-y-5 lg:col-span-7">
             {/* Address Selection */}
             <div className="rounded-3xl border border-[#790d16]/12 bg-white/92 p-5 shadow-sm">
-              <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="flex items-center gap-2 text-base font-semibold text-[#33221c]">
                   <MapPin className="h-4 w-4 text-[#790d16]" /> Delivery Address
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowNewAddr((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-full bg-[#fff5f3] px-3 py-1.5 text-xs font-medium text-[#790d16]"
-                >
-                  <Plus className="h-3.5 w-3.5" /> New Address
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={locLoading}
+                    onClick={handleUseCurrentLocation}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#15803d] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                  >
+                    {locLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Navigation className="h-3.5 w-3.5" />
+                    )}
+                    {locLoading ? "Detecting..." : "Use Current Location"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewAddr((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#fff5f3] px-3 py-1.5 text-xs font-medium text-[#790d16]"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> New Address
+                  </button>
+                </div>
               </div>
+
+              {locError && (
+                <div className="mb-3 flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span>{locError}</span>
+                  <button
+                    type="button"
+                    onClick={handleUseCurrentLocation}
+                    className="shrink-0 font-semibold text-[#790d16] underline"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {quoteError && (
+                <div className="mb-3 flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{quoteError}</span>
+                </div>
+              )}
 
               {addresses.length > 0 && (
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -238,6 +358,58 @@ const Checkout = () => {
 
               {showNewAddr && (
                 <form onSubmit={handleSaveAddress} className="mt-4 grid gap-3 rounded-2xl border border-[#790d16]/15 bg-[#fffdf8] p-4 sm:grid-cols-2">
+                  {/* Live GPS + Map Controls inside form */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#15803d]/20 bg-[#f0fdf4] px-3 py-2 text-xs sm:col-span-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={locLoading}
+                        onClick={handleUseCurrentLocation}
+                        className="inline-flex items-center gap-1 font-semibold text-[#15803d] hover:underline disabled:opacity-60"
+                      >
+                        <Navigation className="h-3.5 w-3.5" />
+                        {locLoading ? "Detecting GPS..." : "Detect Live GPS Location"}
+                      </button>
+                      {addrForm.latitude != null && addrForm.longitude != null && (
+                        <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-[#15803d]">
+                          GPS: {Number(addrForm.latitude).toFixed(4)}, {Number(addrForm.longitude).toFixed(4)}
+                          {locAccuracy ? ` (±${locAccuracy}m)` : ""}
+                        </span>
+                      )}
+                    </div>
+                    {addrForm.latitude != null && addrForm.longitude != null && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowMapPreview((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#790d16] underline"
+                        >
+                          <MapIcon className="h-3.5 w-3.5" />
+                          {showMapPreview ? "Hide Map" : "Select / View on Map"}
+                        </button>
+                        <a
+                          href={`https://www.google.com/maps?q=${addrForm.latitude},${addrForm.longitude}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#15803d] underline"
+                        >
+                          Maps <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+
+                  {showMapPreview && addrForm.latitude != null && addrForm.longitude != null && (
+                    <div className="overflow-hidden rounded-xl border border-[#790d16]/15 sm:col-span-2">
+                      <iframe
+                        title="Selected delivery location map"
+                        src={`https://www.openstreetmap.org/export/embed.html?bbox=${addrForm.longitude - 0.008},${addrForm.latitude - 0.006},${addrForm.longitude + 0.008},${addrForm.latitude + 0.006}&layer=mapnik&marker=${addrForm.latitude},${addrForm.longitude}`}
+                        className="h-44 w-full border-0"
+                        loading="lazy"
+                      />
+                    </div>
+                  )}
+
                   <select
                     value={addrForm.label}
                     onChange={(e) => setAddrForm({ ...addrForm, label: e.target.value })}
@@ -253,9 +425,10 @@ const Checkout = () => {
                   <input required placeholder="Street / Area / Colony" value={addrForm.streetArea} onChange={(e) => setAddrForm({ ...addrForm, streetArea: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
                   <input placeholder="Landmark" value={addrForm.landmark} onChange={(e) => setAddrForm({ ...addrForm, landmark: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
                   <input required placeholder="City" value={addrForm.city} onChange={(e) => setAddrForm({ ...addrForm, city: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
-                  <input required placeholder="PIN Code" value={addrForm.pincode} onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
-                  <button type="submit" className="sm:col-span-2 rounded-xl bg-[#790d16] py-2 text-xs font-medium text-white">
-                    Save & Use This Address
+                  <input required placeholder="State" value={addrForm.state} onChange={(e) => setAddrForm({ ...addrForm, state: e.target.value })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
+                  <input required maxLength={6} placeholder="6-digit PIN Code" value={addrForm.pincode} onChange={(e) => setAddrForm({ ...addrForm, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) })} className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-2 text-xs" />
+                  <button type="submit" className="sm:col-span-2 rounded-xl bg-[#790d16] py-2.5 text-xs font-semibold text-white hover:bg-[#5a0a11]">
+                    Save &amp; Use This Address
                   </button>
                 </form>
               )}

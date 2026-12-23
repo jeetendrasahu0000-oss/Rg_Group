@@ -67,3 +67,31 @@
   display: none;
 }
 
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    padding-bottom: 0 !important;
+    margin: 0 !important;
+  }
+
+  .print\:hidden,
+  [data-testid="ai-assistant-widget"],
+  .fixed {
+    display: none !important;
+  }
+
+  .invoice-sheet {
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    max-width: 100% !important;
+    width: 100% !important;
+    page-break-inside: avoid;
+  }
+}
+

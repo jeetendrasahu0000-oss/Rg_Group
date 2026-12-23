@@ -32,6 +32,7 @@ const Franchise = lazy(() => import("./pages/Franchise"));
 const Faq = lazy(() => import("./pages/Faq"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
 const NotFound = lazy(() => import("./pages/NotFound"));
+const InvoiceView = lazy(() => import("./pages/InvoiceView"));
 const AiAssistantWidget = lazy(() => import("./components/AiAssistantWidget"));
 const PwaInstallPrompt = lazy(() => import("./components/PwaInstallPrompt"));
 
@@ -67,6 +68,15 @@ function App() {
                   <Route path="/privacy-policy" element={<LegalPage type="privacy" />} />
                   <Route path="/terms" element={<LegalPage type="terms" />} />
                   <Route path="/refund-policy" element={<LegalPage type="refund" />} />
+                  <Route path="/shipping-policy" element={<LegalPage type="shipping" />} />
+                  <Route path="/disclaimer" element={<LegalPage type="disclaimer" />} />
+                  <Route path="/cookie-policy" element={<LegalPage type="cookie" />} />
+                  <Route path="/return-policy" element={<LegalPage type="return-policy" />} />
+                  <Route path="/payment-policy" element={<LegalPage type="payment-policy" />} />
+                  <Route path="/loyalty-terms" element={<LegalPage type="loyalty-terms" />} />
+                  <Route path="/coupon-terms" element={<LegalPage type="coupon-terms" />} />
+                  <Route path="/accessibility" element={<LegalPage type="accessibility" />} />
+                  <Route path="/support-policy" element={<LegalPage type="support-policy" />} />
                   <Route path="/login" element={<Login />} />
                   <Route path="/admin/login" element={<Login adminMode />} />
 
@@ -176,6 +186,22 @@ function App() {
                     element={
                       <ProtectedRoute allowedRoles={["admin", "super_admin", "outlet_manager"]}>
                         <AdminDashboard initialSection="menu" />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/invoice/:id"
+                    element={
+                      <ProtectedRoute>
+                        <InvoiceView />
+                      </ProtectedRoute>
+                    }
+                  />
+                  <Route
+                    path="/admin/invoice/:id"
+                    element={
+                      <ProtectedRoute allowedRoles={["admin", "super_admin", "outlet_manager"]}>
+                        <InvoiceView />
                       </ProtectedRoute>
                     }
                   />

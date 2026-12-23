@@ -1,7 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { MapPin, Phone, Mail, Clock, ArrowRight } from "lucide-react";
+import { Link } from "react-router-dom";
 
 import logo from "../assets/logo.png";
+import api from "../services/api";
 
 /* ================= SOCIAL SVG ICONS ================= */
 
@@ -48,53 +50,88 @@ const YoutubeIcon = () => (
 
 const Footer = () => {
   const [email, setEmail] = useState("");
-  const [subscribed, setSubscribed] = useState(false);
+  const [subscribed, setSubscribed] = useState("");
+  const [site, setSite] = useState(null);
 
-  const quickLinks = [
-    { name: "Home", link: "/" },
-    { name: "Our Menu", link: "/menu" },
-    { name: "Offers", link: "/offers" },
-    { name: "About Us", link: "/about" },
-    { name: "Contact Us", link: "/contact" },
-    { name: "Franchise", link: "/franchise" },
-  ];
+  useEffect(() => {
+    api
+      .get("/api/cms/site")
+      .then((res) => setSite(res.data?.site?.settings || null))
+      .catch(() => {});
+  }, []);
 
-  const supportLinks = [
-    { name: "My Profile", link: "/profile" },
-    { name: "My Orders", link: "/orders" },
-    { name: "Privacy Policy", link: "/privacy-policy" },
-    { name: "Terms & Conditions", link: "/terms" },
-    { name: "Refund Policy", link: "/refund-policy" },
-  ];
+  const quickLinks =
+    site?.footerLinks?.quickLinks?.length > 0
+      ? site.footerLinks.quickLinks.map((l) => ({ name: l.label, link: l.url }))
+      : [
+          { name: "Home", link: "/" },
+          { name: "Our Menu", link: "/menu" },
+          { name: "Offers", link: "/offers" },
+          { name: "About Us", link: "/about" },
+          { name: "Contact Us", link: "/contact" },
+          { name: "Franchise", link: "/franchise" },
+          { name: "FAQ", link: "/faq" },
+        ];
+
+  const supportLinks =
+    site?.footerLinks?.supportLinks?.length > 0
+      ? site.footerLinks.supportLinks.map((l) => ({ name: l.label, link: l.url }))
+      : [
+          { name: "My Profile", link: "/profile" },
+          { name: "My Orders", link: "/orders" },
+          { name: "Customer Support", link: "/support" },
+          { name: "Shipping & Delivery Policy", link: "/shipping-policy" },
+          { name: "Food Issue & Return Policy", link: "/return-policy" },
+          { name: "Payment Policy", link: "/payment-policy" },
+        ];
+
+  const legalLinks =
+    site?.footerLinks?.legalLinks?.length > 0
+      ? site.footerLinks.legalLinks.map((l) => ({ name: l.label, link: l.url }))
+      : [
+          { name: "Terms & Conditions", link: "/terms" },
+          { name: "Privacy Policy", link: "/privacy-policy" },
+          { name: "Refund & Cancellation Policy", link: "/refund-policy" },
+          { name: "Cookie Policy", link: "/cookie-policy" },
+          { name: "Disclaimer", link: "/disclaimer" },
+          { name: "Loyalty & Rewards Terms", link: "/loyalty-terms" },
+          { name: "Offers & Coupon Terms", link: "/coupon-terms" },
+          { name: "Accessibility Statement", link: "/accessibility" },
+        ];
 
   const contactItems = [
     {
       icon: MapPin,
       label: "Our Location",
-      value: "Visit your nearest RG Biryani King outlet.",
+      value: site?.contactAddress || "Visit your nearest RG Biryani King outlet.",
     },
     {
       icon: Phone,
       label: "Phone Support",
-      value: "Contact details coming soon",
+      value: site?.contactPhone || "Contact details available in Support.",
     },
     {
       icon: Mail,
       label: "Email Support",
-      value: "Email details coming soon",
+      value: site?.contactEmail || "rgbiryaniking@gmail.com",
     },
     {
       icon: Clock,
       label: "Opening Hours",
-      value: "Check availability while ordering.",
+      value: site?.supportHours || "Check outlet availability while ordering.",
     },
   ];
 
-  const handleSubscribe = (e) => {
+  const handleSubscribe = async (e) => {
     e.preventDefault();
     if (!email.trim()) return;
-    setSubscribed(true);
-    setEmail("");
+    try {
+      const { data } = await api.post("/api/cms/newsletter", { email: email.trim() });
+      setSubscribed(data?.message || "Subscribed to RG Biryani King updates!");
+      setEmail("");
+    } catch (err) {
+      setSubscribed(err?.userMessage || "Could not subscribe. Please try again.");
+    }
   };
 
   return (
@@ -127,37 +164,48 @@ const Footer = () => {
             </a>
 
             <p className="mt-4 max-w-sm text-[13.5px] leading-relaxed text-[#33221c]/70">
-              Welcome to RG Biryani King, where every meal is prepared with
-              love, fresh ingredients, and authentic flavours. Enjoy the royal
-              taste of vegetarian food at your doorstep.
+              {site?.footerAbout ||
+                "Welcome to RG Biryani King, where every meal is prepared with love, fresh ingredients, and authentic flavours. Enjoy the royal taste of 100% pure vegetarian food at your doorstep."}
             </p>
 
             {/* SOCIAL LINKS */}
 
             <div className="mt-5 flex items-center gap-2.5">
-              <a
-                href="#"
-                aria-label="Instagram"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
-              >
-                <InstagramIcon />
-              </a>
+              {site?.socialLinks?.instagram && (
+                <a
+                  href={site.socialLinks.instagram}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="Instagram"
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
+                >
+                  <InstagramIcon />
+                </a>
+              )}
 
-              <a
-                href="#"
-                aria-label="Facebook"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
-              >
-                <FacebookIcon />
-              </a>
+              {site?.socialLinks?.facebook && (
+                <a
+                  href={site.socialLinks.facebook}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="Facebook"
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
+                >
+                  <FacebookIcon />
+                </a>
+              )}
 
-              <a
-                href="#"
-                aria-label="YouTube"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
-              >
-                <YoutubeIcon />
-              </a>
+              {site?.socialLinks?.youtube && (
+                <a
+                  href={site.socialLinks.youtube}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="YouTube"
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-[#790d16]/12 bg-white text-[#790d16] shadow-sm transition-all hover:-translate-y-0.5 hover:border-[#790d16] hover:bg-[#790d16] hover:text-white"
+                >
+                  <YoutubeIcon />
+                </a>
+              )}
             </div>
           </div>
 
@@ -289,22 +337,31 @@ const Footer = () => {
 
               {subscribed && (
                 <p className="mt-2 pl-3 text-[11.5px] font-medium text-[#f8c28b]">
-                  Thanks! Newsletter updates will be available soon.
+                  {subscribed}
                 </p>
               )}
             </div>
           </div>
         </div>
 
+        {/* ================= LEGAL / POLICY LINKS ================= */}
+        <div className="mb-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 border-t border-[#790d16]/10 pt-5 text-[11.5px] text-[#33221c]/65">
+          {legalLinks.map((item) => (
+            <Link key={item.name} to={item.link} className="hover:text-[#790d16] hover:underline">
+              {item.name}
+            </Link>
+          ))}
+        </div>
+
         {/* ================= COPYRIGHT ================= */}
 
         <div className="flex flex-col items-center justify-between gap-2 border-t border-[#790d16]/10 pb-24 pt-5 text-center md:flex-row md:text-left lg:pb-6">
           <p className="text-[12px] text-[#33221c]/65">
-            © {new Date().getFullYear()} RG Biryani King. All Rights Reserved.
+            © {new Date().getFullYear()} {site?.copyrightText || "RG Biryani King. All Rights Reserved."}
           </p>
 
           <p className="text-[12px] font-semibold text-[#790d16]">
-            Made with ❤️ for Veg Food Lovers
+            100% Pure Vegetarian • Made with ❤️ for Veg Food Lovers
           </p>
         </div>
       </div>

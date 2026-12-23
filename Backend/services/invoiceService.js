@@ -5,8 +5,31 @@ const PDFDocument = require("pdfkit");
 const nodemailer = require("nodemailer");
 const { Invoice, Order, Outlet, User } = require("../models/mongo");
 
-const LOGO_PATH = path.join(__dirname, "..", "..", "Frontend", "src", "assets", "logo.png");
+const LOGO_CANDIDATES = [
+  path.join(__dirname, "..", "assets", "logo.png"),
+  path.join(__dirname, "..", "..", "Frontend", "public", "pwa-192x192.png"),
+  path.join(__dirname, "..", "..", "Frontend", "src", "assets", "logo.png"),
+];
+const resolveLogoPath = () => LOGO_CANDIDATES.find((p) => fs.existsSync(p)) || null;
 const BLOCKED_STATUSES = ["CANCELLED", "REJECTED"];
+
+const formatInr = (val) => `Rs. ${Number(val || 0).toFixed(2)}`;
+
+const formatIstDateTime = (dateInput) => {
+  try {
+    return new Date(dateInput || Date.now()).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: true,
+    });
+  } catch {
+    return new Date(dateInput || Date.now()).toLocaleString("en-IN");
+  }
+};
 
 const generateInvoiceNumber = () => {
   const d = new Date();
@@ -120,193 +143,264 @@ const ensureInvoiceForOrder = async (orderOrId) => {
 };
 
 /**
- * Generates a professional royal-themed PDF Buffer for an Invoice using PDFKit.
+ * Generates a clean restaurant-style Food Bill PDF Buffer matching the RG Biryani King receipt design.
  */
 const generateInvoicePdfBuffer = (invoice) =>
   new Promise((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", margin: 42 });
+    // Clean tall receipt-proportioned page centered nicely for both print & mobile PDF view
+    const pageW = 380;
+    const itemsCount = (invoice.items || []).length;
+    const pageH = Math.max(600, 490 + itemsCount * 32);
+
+    const doc = new PDFDocument({
+      size: [pageW, pageH],
+      margin: 28,
+      bufferPages: true,
+    });
     const chunks = [];
     doc.on("data", (c) => chunks.push(c));
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
 
     const maroon = "#790d16";
-    const dark = "#33221c";
-    const muted = "#6b5a54";
-    const cream = "#fff7f2";
+    const dark = "#1c1917";
+    const muted = "#57534e";
+    const paper = "#faf9f5";
     const green = "#15803d";
 
-    // Header band
-    doc.rect(0, 0, doc.page.width, 98).fill(maroon);
+    const left = 28;
+    const contentW = pageW - left * 2; // 324
+    const right = left + contentW;
 
-    if (fs.existsSync(LOGO_PATH)) {
+    // Warm off-white receipt paper background
+    doc.rect(0, 0, pageW, pageH).fill(paper);
+
+    const drawVegSymbol = (x, y, size = 8) => {
+      doc.save();
+      doc.rect(x, y, size, size).lineWidth(0.9).strokeColor(green).stroke();
+      doc.circle(x + size / 2, y + size / 2, size * 0.24).fill(green);
+      doc.restore();
+    };
+
+    const drawRule = (ry, thickness = 1.2, color = dark, dashed = false) => {
+      doc.save();
+      if (dashed) doc.dash(3, { space: 2 });
+      doc.moveTo(left, ry).lineTo(right, ry).lineWidth(thickness).strokeColor(color).stroke();
+      if (dashed) doc.undash();
+      doc.restore();
+    };
+
+    let y = 26;
+
+    // Centered Logo
+    const logoPath = resolveLogoPath();
+    if (logoPath) {
       try {
-        doc.image(LOGO_PATH, 42, 18, { width: 62, height: 62, fit: [62, 62] });
+        doc.image(logoPath, (pageW - 48) / 2, y, { width: 48, height: 48, fit: [48, 48] });
+        y += 54;
       } catch {
-        // Skip logo safely if image decode fails
+        // skip safely
       }
     }
 
+    // Centered Restaurant Header
     doc
-      .fillColor("#ffffff")
+      .fillColor(maroon)
       .font("Helvetica-Bold")
-      .fontSize(20)
-      .text("RG BIRYANI KING", 116, 26);
-    doc
-      .fillColor("#f8c28b")
-      .font("Helvetica")
-      .fontSize(9.5)
-      .text("100% Pure Vegetarian Royal Kitchen", 116, 51);
-    doc
-      .fillColor("#ffffff")
-      .fontSize(8.5)
-      .text("TAX INVOICE / BILL OF SUPPLY", 116, 66);
+      .fontSize(17)
+      .text("RG BIRYANI KING", left, y, { width: contentW, align: "center" });
+    y = doc.y + 2;
 
-    // Right invoice meta in header
     doc
-      .fillColor("#f8c28b")
+      .fillColor(dark)
       .font("Helvetica-Bold")
-      .fontSize(10)
-      .text(invoice.invoiceNumber, 360, 28, { width: 192, align: "right" });
+      .fontSize(14)
+      .text("FOOD BILL", left, y, { width: contentW, align: "center" });
+    y = doc.y + 4;
+
+    drawVegSymbol(left + 72, y + 1, 7.5);
     doc
-      .fillColor("#ffffff")
-      .font("Helvetica")
-      .fontSize(8.5)
-      .text(`Order: ${invoice.orderNumber}`, 360, 46, { width: 192, align: "right" })
-      .text(`Date: ${new Date(invoice.issuedAt).toLocaleString("en-IN")}`, 360, 60, {
-        width: 192,
-        align: "right",
+      .fillColor(green)
+      .font("Helvetica-Bold")
+      .fontSize(7.5)
+      .text("PURE VEGETARIAN RESTAURANT", left + 84, y, { width: contentW - 100 });
+    y += 14;
+
+    const outletAddr = [invoice.outlet?.addressLine, invoice.outlet?.city].filter(Boolean).join(", ");
+    if (outletAddr) {
+      doc.fillColor(muted).font("Helvetica").fontSize(7.5).text(outletAddr, left, y, {
+        width: contentW,
+        align: "center",
       });
-
-    let y = 118;
-
-    // Customer & Outlet side-by-side boxes
-    doc.roundedRect(42, y, 248, 92, 8).fillAndStroke(cream, "#ead8cf");
-    doc.roundedRect(305, y, 248, 92, 8).fillAndStroke(cream, "#ead8cf");
-
-    doc.fillColor(maroon).font("Helvetica-Bold").fontSize(9).text("BILL TO (CUSTOMER)", 54, y + 12);
-    doc
-      .fillColor(dark)
-      .font("Helvetica-Bold")
-      .fontSize(10)
-      .text(invoice.customer?.name || "Customer", 54, y + 26, { width: 224 });
-    doc
-      .fillColor(muted)
-      .font("Helvetica")
-      .fontSize(8.5)
-      .text(`Mobile: ${invoice.customer?.mobile || "-"}`, 54, y + 41, { width: 224 })
-      .text(invoice.customer?.deliveryAddress || "-", 54, y + 54, { width: 224, height: 32 });
-
-    doc.fillColor(maroon).font("Helvetica-Bold").fontSize(9).text("ISSUED BY (OUTLET)", 317, y + 12);
-    doc
-      .fillColor(dark)
-      .font("Helvetica-Bold")
-      .fontSize(10)
-      .text(invoice.outlet?.name || "RG Biryani King", 317, y + 26, { width: 224 });
-    doc
-      .fillColor(muted)
-      .font("Helvetica")
-      .fontSize(8.5)
-      .text(`${invoice.outlet?.area || ""} ${invoice.outlet?.city ? `• ${invoice.outlet.city}` : ""}`, 317, y + 41, { width: 224 })
-      .text(invoice.outlet?.addressLine || "-", 317, y + 54, { width: 224, height: 24 })
-      .text(`Phone: ${invoice.outlet?.phone || "-"}`, 317, y + 76, { width: 224 });
-
-    y += 112;
-
-    // Items Table Header
-    doc.rect(42, y, 511, 24).fill(maroon);
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(8.5);
-    doc.text("ITEM", 52, y + 8, { width: 230 });
-    doc.text("QTY", 285, y + 8, { width: 40, align: "center" });
-    doc.text("RATE", 335, y + 8, { width: 65, align: "right" });
-    doc.text("DISC", 408, y + 8, { width: 55, align: "right" });
-    doc.text("TOTAL", 470, y + 8, { width: 73, align: "right" });
-    y += 24;
-
-    // Item rows
-    (invoice.items || []).forEach((item, idx) => {
-      const rowH = 26;
-      if (idx % 2 === 1) doc.rect(42, y, 511, rowH).fill("#fdf9f6");
-      doc.fillColor(dark).font("Helvetica").fontSize(9);
-      const label = item.variantLabel ? `${item.name} (${item.variantLabel})` : item.name;
-      doc.text(label, 52, y + 8, { width: 230, ellipsis: true });
-      doc.text(String(item.quantity), 285, y + 8, { width: 40, align: "center" });
-      doc.text(`Rs. ${Number(item.unitPrice).toFixed(2)}`, 335, y + 8, { width: 65, align: "right" });
-      doc.text(`Rs. ${Number(item.itemDiscount || 0).toFixed(2)}`, 408, y + 8, { width: 55, align: "right" });
-      doc.font("Helvetica-Bold").text(`Rs. ${Number(item.lineTotal).toFixed(2)}`, 470, y + 8, {
-        width: 73,
-        align: "right",
+      y = doc.y + 2;
+    }
+    if (invoice.outlet?.phone) {
+      doc.fillColor(muted).font("Helvetica").fontSize(7.5).text(`Phone: ${invoice.outlet.phone}`, left, y, {
+        width: contentW,
+        align: "center",
       });
-      y += rowH;
-      doc.moveTo(42, y).lineTo(553, y).strokeColor("#efe3dc").lineWidth(0.5).stroke();
-    });
-
-    y += 18;
-
-    // Payment Status (left) + Bill Summary (right)
-    doc.roundedRect(42, y, 220, 88, 8).fillAndStroke(cream, "#ead8cf");
-    doc.fillColor(maroon).font("Helvetica-Bold").fontSize(9).text("PAYMENT DETAILS", 54, y + 12);
-    doc
-      .fillColor(dark)
-      .font("Helvetica")
-      .fontSize(9)
-      .text(`Method: ${invoice.paymentMethod}`, 54, y + 30)
-      .text(`Status: ${invoice.paymentStatus}`, 54, y + 46)
-      .text(`Invoice Status: ${invoice.status}`, 54, y + 62);
-
-    const p = invoice.pricing || {};
-    const rows = [
-      ["Subtotal", `Rs. ${Number(p.subtotal || 0).toFixed(2)}`],
-      ["Packaging Fee", `Rs. ${Number(p.packagingFee || 0).toFixed(2)}`],
-      [
-        `Delivery Fee${p.deliveryDistanceKm != null ? ` (${p.deliveryDistanceKm} km)` : ""}`,
-        `Rs. ${Number(p.deliveryFee || 0).toFixed(2)}`,
-      ],
-      ["Tax", `Rs. ${Number(p.taxAmount || 0).toFixed(2)}`],
-    ];
-    if (Number(p.couponDiscount || 0) > 0) {
-      rows.push([
-        `Coupon Discount${p.couponCode ? ` (${p.couponCode})` : ""}`,
-        `- Rs. ${Number(p.couponDiscount).toFixed(2)}`,
-      ]);
+      y = doc.y + 2;
+    }
+    const gstin = String(invoice.gstin || invoice.outlet?.gstin || process.env.BUSINESS_GSTIN || "").trim();
+    if (gstin) {
+      doc.fillColor(dark).font("Helvetica-Bold").fontSize(7.5).text(`GSTIN: ${gstin}`, left, y, {
+        width: contentW,
+        align: "center",
+      });
+      y = doc.y + 2;
     }
 
-    let sy = y;
-    rows.forEach(([label, val]) => {
-      doc.fillColor(muted).font("Helvetica").fontSize(9).text(label, 305, sy + 4, { width: 145 });
+    y += 10;
+
+    // Right-aligned Invoice Meta (matches reference image)
+    doc
+      .fillColor(dark)
+      .font("Helvetica")
+      .fontSize(8.5)
+      .text(`Invoice #:  ${invoice.invoiceNumber || "-"}`, left, y, { width: contentW, align: "right" });
+    y = doc.y + 2;
+    doc.text(`Order #:  ${invoice.orderNumber || "-"}`, left, y, { width: contentW, align: "right" });
+    y = doc.y + 2;
+    doc.text(`Date:  ${formatIstDateTime(invoice.issuedAt)}`, left, y, { width: contentW, align: "right" });
+    y = doc.y + 10;
+
+    // Customer Info
+    drawRule(y, 0.7, "#a8a29e", true);
+    y += 8;
+    doc
+      .fillColor(dark)
+      .font("Helvetica-Bold")
+      .fontSize(8)
+      .text(
+        `Customer: ${invoice.customer?.name || "Customer"}${
+          invoice.customer?.mobile ? `  •  ${invoice.customer.mobile}` : ""
+        }`,
+        left,
+        y,
+        { width: contentW }
+      );
+    y = doc.y + 2;
+    if (invoice.customer?.deliveryAddress) {
       doc
-        .fillColor(label.includes("Discount") ? green : dark)
-        .font("Helvetica-Bold")
-        .fontSize(9)
-        .text(val, 455, sy + 4, { width: 98, align: "right" });
-      sy += 19;
+        .fillColor(muted)
+        .font("Helvetica")
+        .fontSize(7.5)
+        .text(`Address: ${invoice.customer.deliveryAddress}`, left, y, { width: contentW });
+      y = doc.y + 2;
+    }
+
+    y += 8;
+
+    // Clean Horizontal-Rule Table Header: DESCRIPTION | QTY | RATE | AMOUNT
+    const colDescX = left;
+    const colDescW = 166;
+    const colQtyX = left + 168;
+    const colQtyW = 30;
+    const colRateX = left + 200;
+    const colRateW = 58;
+    const colAmtX = left + 260;
+    const colAmtW = 64;
+
+    drawRule(y, 1.3, dark);
+    y += 7;
+    doc.fillColor(dark).font("Helvetica-Bold").fontSize(8.5);
+    doc.text("DESCRIPTION", colDescX, y, { width: colDescW });
+    doc.text("QTY", colQtyX, y, { width: colQtyW, align: "center" });
+    doc.text("RATE", colRateX, y, { width: colRateW, align: "right" });
+    doc.text("AMOUNT", colAmtX, y, { width: colAmtW, align: "right" });
+    y += 16;
+    drawRule(y, 1.3, dark);
+    y += 8;
+
+    // Item Rows
+    (invoice.items || []).forEach((item) => {
+      const label = item.variantLabel ? `${item.name} (${item.variantLabel})` : item.name;
+      doc.font("Helvetica").fontSize(8.5);
+      const itemH = doc.heightOfString(label, { width: colDescW - 12 });
+      const rowH = Math.max(18, itemH + 6);
+
+      drawVegSymbol(colDescX, y + 1.5, 6.5);
+      doc.fillColor(dark).font("Helvetica").fontSize(8.5).text(label, colDescX + 10, y, { width: colDescW - 10 });
+      doc.text(String(item.quantity), colQtyX, y, { width: colQtyW, align: "center" });
+      doc.text(formatInr(item.unitPrice), colRateX, y, { width: colRateW, align: "right" });
+      doc.text(formatInr(item.lineTotal), colAmtX, y, { width: colAmtW, align: "right" });
+
+      y += rowH;
     });
 
-    sy += 6;
-    doc.rect(300, sy, 253, 30).fill(maroon);
-    doc.fillColor("#ffffff").font("Helvetica-Bold").fontSize(11).text("GRAND TOTAL", 312, sy + 9);
-    doc
-      .fillColor("#f8c28b")
-      .font("Helvetica-Bold")
-      .fontSize(12)
-      .text(`Rs. ${Number(p.grandTotal || 0).toFixed(2)}`, 445, sy + 8, {
-        width: 98,
-        align: "right",
-      });
+    y += 4;
+    drawRule(y, 1.3, dark);
+    y += 9;
 
-    // Footer
-    const fy = doc.page.height - 68;
-    doc.moveTo(42, fy).lineTo(553, fy).strokeColor("#ead8cf").lineWidth(0.8).stroke();
+    // Charges & Taxes Breakdown
+    const p = invoice.pricing || {};
+    const totalDiscount = Number(p.itemDiscountTotal || 0) + Number(p.couponDiscount || 0);
+    const totalTax = Number(p.taxAmount || 0);
+    const cgst = Math.round((totalTax / 2) * 100) / 100;
+    const sgst = Math.round((totalTax - cgst) * 100) / 100;
+
+    const sumRows = [
+      ["Subtotal", formatInr(p.subtotal), false],
+      ...(totalDiscount > 0
+        ? [[`Discount${p.couponCode ? ` (${p.couponCode})` : ""}`, `- ${formatInr(totalDiscount)}`, true]]
+        : []),
+      [`Delivery Charges${p.deliveryDistanceKm != null ? ` (${p.deliveryDistanceKm} km)` : ""}`, formatInr(p.deliveryFee), false],
+      ["Packaging Charges", formatInr(p.packagingFee), false],
+      ["CGST", formatInr(cgst), false],
+      ["SGST", formatInr(sgst), false],
+    ];
+
+    sumRows.forEach(([label, val, isDisc]) => {
+      doc.fillColor(isDisc ? green : muted).font("Helvetica").fontSize(8.5).text(label, left, y, { width: 220 });
+      doc.fillColor(isDisc ? green : dark).font("Helvetica").fontSize(8.5).text(val, left + 220, y, { width: contentW - 220, align: "right" });
+      y += 16;
+    });
+
+    y += 4;
+    drawRule(y, 1.4, dark);
+    y += 8;
+
+    // Bold TOTAL Row (matches reference image)
+    doc.fillColor(maroon).font("Helvetica-Bold").fontSize(11).text("TOTAL", left, y, { width: 140 });
+    doc.fillColor(dark).font("Helvetica-Bold").fontSize(11.5).text(formatInr(p.grandTotal), left + 140, y, {
+      width: contentW - 140,
+      align: "right",
+    });
+    y += 20;
+    drawRule(y, 1.4, dark);
+    y += 10;
+
+    // Payment Line
     doc
       .fillColor(muted)
       .font("Helvetica")
       .fontSize(8)
-      .text(
-        "Thank you for dining with RG Biryani King — 100% Pure Vegetarian Royal Kitchen. This is a computer-generated invoice.",
-        42,
-        fy + 12,
-        { width: 511, align: "center" }
-      );
+      .text(`Payment: ${invoice.paymentMethod || "-"}`, left, y, { width: 160 });
+    doc
+      .fillColor(invoice.paymentStatus === "PAID" ? green : dark)
+      .font("Helvetica-Bold")
+      .fontSize(8)
+      .text(`Status: ${invoice.paymentStatus || "-"}`, left + 160, y, { width: contentW - 160, align: "right" });
+    y += 18;
+
+    // Receipt Footer
+    drawRule(y, 0.7, "#a8a29e", true);
+    y += 10;
+    drawVegSymbol(left + 42, y + 1, 7.5);
+    doc
+      .fillColor(maroon)
+      .font("Helvetica-Bold")
+      .fontSize(8.5)
+      .text("Thank you for ordering from RG Biryani King!", left + 53, y, { width: contentW - 55 });
+    y = doc.y + 4;
+    doc
+      .fillColor(muted)
+      .font("Helvetica")
+      .fontSize(7)
+      .text("100% Pure Vegetarian Restaurant • Computer-generated bill", left, y, {
+        width: contentW,
+        align: "center",
+      });
 
     doc.end();
   });

@@ -105,6 +105,17 @@ const outletSchema = new Schema(
     avgPrepTimeMins: { type: Number, default: 25, min: 5 },
     openingTime: { type: String, default: "10:00" },
     closingTime: { type: String, default: "23:00" },
+    open24Hours: { type: Boolean, default: false },
+    closureReason: { type: String, default: "", trim: true },
+    temporaryClosedUntil: { type: Date, default: null },
+    weeklySchedule: [
+      {
+        day: { type: String, trim: true },
+        open: { type: String, default: "10:00" },
+        close: { type: String, default: "23:00" },
+        isClosed: { type: Boolean, default: false },
+      },
+    ],
     isOpen: { type: Boolean, default: true },
     isAcceptingOrders: { type: Boolean, default: true },
     isActive: { type: Boolean, default: true },

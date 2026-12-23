@@ -6,6 +6,9 @@ const {
   WebsiteSettings,
   MediaAsset,
   PromotionalCampaign,
+  PolicyDocument,
+  ContactInquiry,
+  NewsletterSubscriber,
   Product,
   Category,
 } = require("../models/mongo");
@@ -15,21 +18,48 @@ const { env } = require("../config/env");
 const hasCloudinary = () =>
   Boolean(env.cloudinaryCloudName && env.cloudinaryApiKey && env.cloudinaryApiSecret);
 
+/** Strip dangerous HTML/script payloads from admin-entered CMS text */
+const sanitizeText = (val = "") =>
+  String(val || "")
+    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
+    .replace(/<iframe[\s\S]*?>[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<style[\s\S]*?>[\s\S]*?<\/style>/gi, "")
+    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript:/gi, "")
+    .trim();
+
+const computeBannerStatus = (b, now = new Date()) => {
+  if (!b.isActive) return "PAUSED";
+  if (b.startsAt && new Date(b.startsAt) > now) return "SCHEDULED";
+  if (b.expiresAt && new Date(b.expiresAt) < now) return "EXPIRED";
+  return "ACTIVE";
+};
+
 const DEFAULT_SECTIONS = [
   { key: "announcement", title: "Announcement Bar", isVisible: true, sortOrder: 1 },
   { key: "hero", title: "Hero Banners", isVisible: true, sortOrder: 2 },
   { key: "categories", title: "Explore by Category", isVisible: true, sortOrder: 3 },
-  { key: "offers", title: "Feast Offers & Coupons", isVisible: true, sortOrder: 4 },
-  { key: "bestsellers", title: "Best-Selling Dishes", isVisible: true, sortOrder: 5 },
-  { key: "collections", title: "Popular Collections", isVisible: true, sortOrder: 6 },
-  { key: "outlets", title: "Five City Outlets", isVisible: true, sortOrder: 7 },
-  { key: "testimonials", title: "Verified Reviews", isVisible: true, sortOrder: 8 },
+  { key: "popular_biryani", title: "Popular Biryani", subtitle: "Hand-crafted saffron dum biryanis", isVisible: true, sortOrder: 4 },
+  { key: "bestsellers", title: "Best Sellers", subtitle: "Most loved pure veg royal dishes", isVisible: true, sortOrder: 5 },
+  { key: "recommended", title: "Recommended For You", subtitle: "Chef-selected pure veg favourites", isVisible: true, sortOrder: 6 },
+  { key: "new_arrivals", title: "New Arrivals", subtitle: "Fresh additions from our royal kitchen", isVisible: true, sortOrder: 7 },
+  { key: "special_combos", title: "Special Combos", subtitle: "Curated value meals for individuals & families", isVisible: true, sortOrder: 8 },
+  { key: "thali_specials", title: "Thali Specials", subtitle: "Complete royal vegetarian platters", isVisible: true, sortOrder: 9 },
+  { key: "offers", title: "Promotional Offers & Coupons", isVisible: true, sortOrder: 10 },
+  { key: "collections", title: "Popular Collections", isVisible: true, sortOrder: 11 },
+  { key: "why_choose", title: "Why Choose RG Biryani King", subtitle: "100% Pure Veg • Fresh Dum Handis • Sealed Packaging", isVisible: true, sortOrder: 12 },
+  { key: "outlets", title: "Five City Outlets", isVisible: true, sortOrder: 13 },
+  { key: "testimonials", title: "Customer Reviews", isVisible: true, sortOrder: 14 },
+  { key: "app_download", title: "Install RG Biryani King App", subtitle: "Faster ordering, live tracking & order alerts", isVisible: true, sortOrder: 15 },
+  { key: "newsletter", title: "Stay Connected With Us", subtitle: "Updates on new dishes, combos & offers", isVisible: true, sortOrder: 16 },
 ];
 
 const ensureDefaultSections = async () => {
-  const count = await HomepageSection.countDocuments({});
-  if (count === 0) {
-    await HomepageSection.insertMany(DEFAULT_SECTIONS);
+  const existing = await HomepageSection.find({}).select("key").lean();
+  const keys = new Set(existing.map((s) => s.key));
+  const missing = DEFAULT_SECTIONS.filter((s) => !keys.has(s.key));
+  if (missing.length > 0) {
+    await HomepageSection.insertMany(missing, { ordered: false }).catch(() => {});
   }
 };
 
@@ -186,7 +216,9 @@ const deleteMedia = async (req, res, next) => {
 /* ---- HERO BANNERS CRUD ---- */
 const listBanners = async (_req, res, next) => {
   try {
-    const banners = await HeroBanner.find({}).sort({ sortOrder: 1, createdAt: -1 }).lean();
+    const raw = await HeroBanner.find({}).sort({ priority: -1, sortOrder: 1, createdAt: -1 }).lean();
+    const now = new Date();
+    const banners = raw.map((b) => ({ ...b, computedStatus: computeBannerStatus(b, now) }));
     return sendSuccess(res, { banners });
   } catch (err) {
     next(err);
@@ -198,6 +230,7 @@ const createBanner = async (req, res, next) => {
     const {
       title,
       subtitle = "",
+      description = "",
       badgeText = "100% Pure Vegetarian",
       buttonText = "Explore Menu",
       buttonLink = "/menu",
@@ -205,10 +238,13 @@ const createBanner = async (req, res, next) => {
       desktopPublicId = "",
       mobileImage = "",
       mobilePublicId = "",
+      priority = 0,
       sortOrder = 0,
       isActive = true,
       startsAt = null,
       expiresAt = null,
+      startTime = "",
+      endTime = "",
     } = req.body || {};
 
     if (!title || String(title).trim().length < 2) {
@@ -216,23 +252,44 @@ const createBanner = async (req, res, next) => {
     }
 
     const banner = await HeroBanner.create({
-      title: String(title).trim(),
-      subtitle,
-      badgeText,
-      buttonText,
-      buttonLink,
+      title: sanitizeText(title),
+      subtitle: sanitizeText(subtitle),
+      description: sanitizeText(description),
+      badgeText: sanitizeText(badgeText),
+      buttonText: sanitizeText(buttonText),
+      buttonLink: sanitizeText(buttonLink) || "/menu",
       desktopImage,
       desktopPublicId,
       mobileImage,
       mobilePublicId,
+      priority: Number(priority) || 0,
       sortOrder: Number(sortOrder) || 0,
       isActive: Boolean(isActive),
       startsAt: startsAt ? new Date(startsAt) : null,
       expiresAt: expiresAt ? new Date(expiresAt) : null,
+      startTime: String(startTime || "").trim(),
+      endTime: String(endTime || "").trim(),
       createdBy: req.user.id,
     });
 
     return sendSuccess(res, { banner }, "Hero banner created.", 201);
+  } catch (err) {
+    next(err);
+  }
+};
+
+const duplicateBanner = async (req, res, next) => {
+  try {
+    const src = await HeroBanner.findById(req.params.id).lean();
+    if (!src) return sendError(res, "Banner not found.", 404);
+    const { _id, createdAt, updatedAt, __v, ...rest } = src;
+    const banner = await HeroBanner.create({
+      ...rest,
+      title: `${src.title} (Copy)`.slice(0, 140),
+      isActive: false,
+      createdBy: req.user.id,
+    });
+    return sendSuccess(res, { banner }, "Banner duplicated (saved as paused).", 201);
   } catch (err) {
     next(err);
   }
@@ -243,6 +300,7 @@ const updateBanner = async (req, res, next) => {
     const allowed = [
       "title",
       "subtitle",
+      "description",
       "badgeText",
       "buttonText",
       "buttonLink",
@@ -250,14 +308,21 @@ const updateBanner = async (req, res, next) => {
       "desktopPublicId",
       "mobileImage",
       "mobilePublicId",
+      "priority",
       "sortOrder",
       "isActive",
       "startsAt",
       "expiresAt",
+      "startTime",
+      "endTime",
     ];
     const updates = {};
     allowed.forEach((k) => {
-      if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+      if (req.body?.[k] !== undefined) {
+        updates[k] = ["title", "subtitle", "description", "badgeText", "buttonText", "buttonLink"].includes(k)
+          ? sanitizeText(req.body[k])
+          : req.body[k];
+      }
     });
     if (updates.startsAt === "") updates.startsAt = null;
     if (updates.expiresAt === "") updates.expiresAt = null;
@@ -298,8 +363,23 @@ const listSections = async (_req, res, next) => {
 const updateSection = async (req, res, next) => {
   try {
     const updates = {};
-    ["title", "subtitle", "isVisible", "sortOrder"].forEach((k) => {
-      if (req.body?.[k] !== undefined) updates[k] = req.body[k];
+    [
+      "title",
+      "subtitle",
+      "isVisible",
+      "sortOrder",
+      "imageUrl",
+      "imagePublicId",
+      "ctaText",
+      "ctaLink",
+      "productIds",
+      "categoryIds",
+    ].forEach((k) => {
+      if (req.body?.[k] !== undefined) {
+        updates[k] = ["title", "subtitle", "ctaText", "ctaLink"].includes(k)
+          ? sanitizeText(req.body[k])
+          : req.body[k];
+      }
     });
     const section = await HomepageSection.findByIdAndUpdate(
       req.params.id,
@@ -333,12 +413,18 @@ const updateSettings = async (req, res, next) => {
       "faviconUrl",
       "announcementBar",
       "contactPhone",
+      "whatsappNumber",
       "contactEmail",
       "contactAddress",
+      "googleMapsUrl",
       "supportHours",
       "socialLinks",
+      "aboutContent",
+      "seo",
       "footerAbout",
+      "footerLinks",
       "copyrightText",
+      "faqs",
       "policies",
     ];
     const updates = {};
@@ -346,12 +432,218 @@ const updateSettings = async (req, res, next) => {
       if (req.body?.[k] !== undefined) updates[k] = req.body[k];
     });
 
+    // Sanitize about content fields
+    if (updates.aboutContent && typeof updates.aboutContent === "object") {
+      const cleanAbout = {};
+      Object.entries(updates.aboutContent).forEach(([k, v]) => {
+        cleanAbout[k] = typeof v === "string" ? sanitizeText(v) : v;
+      });
+      updates.aboutContent = cleanAbout;
+    }
+
     const settings = await WebsiteSettings.findOneAndUpdate(
       { key: "default" },
       { $set: updates },
       { upsert: true, returnDocument: "after" }
     );
     return sendSuccess(res, { settings }, "Website settings saved.");
+  } catch (err) {
+    next(err);
+  }
+};
+
+/* ---- VERSIONED POLICY DOCUMENTS ---- */
+const POLICY_CATALOG = [
+  { slug: "terms", title: "Terms & Conditions" },
+  { slug: "privacy", title: "Privacy Policy" },
+  { slug: "refund", title: "Refund & Cancellation Policy" },
+  { slug: "shipping", title: "Shipping & Delivery Policy" },
+  { slug: "disclaimer", title: "Disclaimer" },
+  { slug: "cookie", title: "Cookie Policy" },
+  { slug: "return-policy", title: "Food Order Issue & Return Policy" },
+  { slug: "payment-policy", title: "Payment Policy" },
+  { slug: "loyalty-terms", title: "Loyalty & Rewards Terms" },
+  { slug: "coupon-terms", title: "Offers & Coupon Terms" },
+  { slug: "accessibility", title: "Accessibility Statement" },
+  { slug: "support-policy", title: "Customer Support Policy" },
+];
+
+const getPublicPolicyBySlug = async (req, res, next) => {
+  try {
+    const slug = String(req.params.slug || "").toLowerCase().trim();
+    const doc = await PolicyDocument.findOne({ slug, status: "PUBLISHED" })
+      .sort({ version: -1 })
+      .lean();
+    return sendSuccess(res, { policy: doc || null });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const listPolicyDocuments = async (_req, res, next) => {
+  try {
+    const docs = await PolicyDocument.find({}).sort({ slug: 1, version: -1 }).lean();
+    return sendSuccess(res, { catalog: POLICY_CATALOG, policies: docs });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const savePolicyDraft = async (req, res, next) => {
+  try {
+    const slug = String(req.params.slug || req.body?.slug || "").toLowerCase().trim();
+    const meta = POLICY_CATALOG.find((p) => p.slug === slug);
+    if (!meta) return sendError(res, "Invalid policy slug.", 400);
+
+    const content = sanitizeText(req.body?.content || "");
+    if (!content) return sendError(res, "Policy content cannot be empty.", 400);
+
+    const publishNow = Boolean(req.body?.publishNow);
+    const changeNote = sanitizeText(req.body?.changeNote || "");
+
+    const latest = await PolicyDocument.findOne({ slug }).sort({ version: -1 }).lean();
+    const nextVersion = latest ? latest.version + 1 : 1;
+
+    if (publishNow) {
+      await PolicyDocument.updateMany(
+        { slug, status: "PUBLISHED" },
+        { $set: { status: "ARCHIVED" } }
+      );
+    }
+
+    const doc = await PolicyDocument.create({
+      slug,
+      title: sanitizeText(req.body?.title || meta.title),
+      version: nextVersion,
+      status: publishNow ? "PUBLISHED" : "DRAFT",
+      content,
+      changeNote,
+      publishedAt: publishNow ? new Date() : null,
+      publishedBy: publishNow ? req.user.id : null,
+      updatedBy: req.user.id,
+    });
+
+    return sendSuccess(
+      res,
+      { policy: doc },
+      publishNow
+        ? `${doc.title} v${doc.version} published.`
+        : `${doc.title} v${doc.version} saved as draft.`,
+      201
+    );
+  } catch (err) {
+    next(err);
+  }
+};
+
+const publishPolicyVersion = async (req, res, next) => {
+  try {
+    const doc = await PolicyDocument.findById(req.params.id);
+    if (!doc) return sendError(res, "Policy version not found.", 404);
+
+    await PolicyDocument.updateMany(
+      { slug: doc.slug, status: "PUBLISHED" },
+      { $set: { status: "ARCHIVED" } }
+    );
+    doc.status = "PUBLISHED";
+    doc.publishedAt = new Date();
+    doc.publishedBy = req.user.id;
+    await doc.save();
+
+    return sendSuccess(res, { policy: doc }, `${doc.title} v${doc.version} is now live.`);
+  } catch (err) {
+    next(err);
+  }
+};
+
+/* ---- PUBLIC CONTACT US FORM -> CENTRAL ADMIN SUPPORT ---- */
+const submitContactInquiry = async (req, res, next) => {
+  try {
+    const name = sanitizeText(req.body?.name || "");
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    const phone = String(req.body?.phone || "").trim();
+    const subject = sanitizeText(req.body?.subject || "General Enquiry");
+    const message = sanitizeText(req.body?.message || "");
+
+    if (name.length < 2) return sendError(res, "Please enter your full name.", 400);
+    if (message.length < 5) return sendError(res, "Please enter your message.", 400);
+    if (!email && !phone) {
+      return sendError(res, "Please provide an email address or phone number.", 400);
+    }
+
+    const inquiry = await ContactInquiry.create({
+      name,
+      email,
+      phone,
+      subject,
+      message,
+      userId: req.user?.id || null,
+    });
+
+    return sendSuccess(
+      res,
+      { inquiryId: inquiry._id },
+      "Thank you! Your message has been received by RG Biryani King Support.",
+      201
+    );
+  } catch (err) {
+    next(err);
+  }
+};
+
+const listContactInquiries = async (_req, res, next) => {
+  try {
+    const inquiries = await ContactInquiry.find({}).sort({ createdAt: -1 }).limit(100).lean();
+    return sendSuccess(res, { inquiries });
+  } catch (err) {
+    next(err);
+  }
+};
+
+const updateContactInquiry = async (req, res, next) => {
+  try {
+    const updates = {};
+    if (["OPEN", "IN_PROGRESS", "RESOLVED"].includes(req.body?.status)) {
+      updates.status = req.body.status;
+    }
+    if (req.body?.adminNote !== undefined) {
+      updates.adminNote = sanitizeText(req.body.adminNote);
+    }
+    const inquiry = await ContactInquiry.findByIdAndUpdate(
+      req.params.id,
+      { $set: updates },
+      { returnDocument: "after" }
+    );
+    if (!inquiry) return sendError(res, "Inquiry not found.", 404);
+    return sendSuccess(res, { inquiry }, "Inquiry updated.");
+  } catch (err) {
+    next(err);
+  }
+};
+
+const deleteContactInquiry = async (req, res, next) => {
+  try {
+    const deleted = await ContactInquiry.findByIdAndDelete(req.params.id);
+    if (!deleted) return sendError(res, "Inquiry not found.", 404);
+    return sendSuccess(res, {}, "Inquiry deleted.");
+  } catch (err) {
+    next(err);
+  }
+};
+
+/* ---- PUBLIC NEWSLETTER ---- */
+const subscribeNewsletter = async (req, res, next) => {
+  try {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return sendError(res, "Please enter a valid email address.", 400);
+    }
+    await NewsletterSubscriber.findOneAndUpdate(
+      { email },
+      { $set: { email, isActive: true } },
+      { upsert: true }
+    );
+    return sendSuccess(res, {}, "Thank you for subscribing to RG Biryani King updates!", 201);
   } catch (err) {
     next(err);
   }
@@ -401,11 +693,15 @@ const deleteCampaign = async (req, res, next) => {
 
 module.exports = {
   getPublicSiteContent,
+  getPublicPolicyBySlug,
+  submitContactInquiry,
+  subscribeNewsletter,
   uploadMedia,
   listMedia,
   deleteMedia,
   listBanners,
   createBanner,
+  duplicateBanner,
   updateBanner,
   deleteBanner,
   listSections,
@@ -415,4 +711,10 @@ module.exports = {
   listCampaigns,
   createCampaign,
   deleteCampaign,
+  listPolicyDocuments,
+  savePolicyDraft,
+  publishPolicyVersion,
+  listContactInquiries,
+  updateContactInquiry,
+  deleteContactInquiry,
 };

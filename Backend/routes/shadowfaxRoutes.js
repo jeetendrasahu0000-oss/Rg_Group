@@ -3,6 +3,7 @@ const { authMiddleware, authorize } = require("../middleware/authMiddleware");
 const {
   getStatus,
   checkPincodeServiceability,
+  checkOutletsServiceability,
   shipOrderWithShadowfax,
   getShipmentTracking,
   listShipments,
@@ -25,6 +26,7 @@ router.get("/shipments/:orderId/track", getShipmentTracking);
 // Admin & Super Admin endpoints
 router.get("/status", authorize("admin", "super_admin"), getStatus);
 router.get("/serviceability", authorize("admin", "super_admin"), checkPincodeServiceability);
+router.get("/outlets-serviceability", authorize("admin", "super_admin"), checkOutletsServiceability);
 router.post("/orders/:orderId/ship", authorize("admin", "super_admin"), shipOrderWithShadowfax);
 router.get("/shipments", authorize("admin", "super_admin"), listShipments);
 router.post("/shipments/:shipmentId/cancel", authorize("admin", "super_admin"), cancelShadowfaxShipment);

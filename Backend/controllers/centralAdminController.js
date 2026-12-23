@@ -15,6 +15,9 @@ const {
   DeliveryIntegrationConfig,
   AdminActivity,
   Notification,
+  Coupon,
+  Invoice,
+  ShadowfaxShipment,
 } = require("../models/mongo");
 const { sendSuccess, sendError } = require("../utils/apiResponse");
 const { env } = require("../config/env");
@@ -79,60 +82,145 @@ const resolveScopedOutletId = (req, requestedOutletId) => {
   return null;
 };
 
-const getRangeStart = (range = "30d") => {
-  const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  if (range === "today") return start;
-  if (range === "7d") return new Date(start.getTime() - 6 * 86400000);
-  if (range === "90d") return new Date(start.getTime() - 89 * 86400000);
-  return new Date(start.getTime() - 29 * 86400000);
+// Helper: compute start/end Date in Asia/Kolkata (+05:30)
+const getIstBounds = (range = "30d", fromStr = "", toStr = "") => {
+  const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+  const nowIst = new Date(Date.now() + IST_OFFSET_MS);
+  const startOfTodayIstUtc =
+    Date.UTC(nowIst.getUTCFullYear(), nowIst.getUTCMonth(), nowIst.getUTCDate()) - IST_OFFSET_MS;
+  const endOfTodayIstUtc = startOfTodayIstUtc + 86400000 - 1;
+
+  if (range === "custom" && fromStr && toStr) {
+    const f = new Date(`${fromStr}T00:00:00+05:30`);
+    const t = new Date(`${toStr}T23:59:59.999+05:30`);
+    if (!Number.isNaN(f.getTime()) && !Number.isNaN(t.getTime()) && f <= t) {
+      return { start: f, end: t, todayStart: new Date(startOfTodayIstUtc) };
+    }
+  }
+  if (range === "today") {
+    return {
+      start: new Date(startOfTodayIstUtc),
+      end: new Date(endOfTodayIstUtc),
+      todayStart: new Date(startOfTodayIstUtc),
+    };
+  }
+  const days = range === "7d" ? 7 : range === "90d" ? 90 : 30;
+  return {
+    start: new Date(startOfTodayIstUtc - (days - 1) * 86400000),
+    end: new Date(endOfTodayIstUtc),
+    todayStart: new Date(startOfTodayIstUtc),
+  };
 };
 
-/* ---- 1. CENTRAL 5-OUTLET ANALYTICS ---- */
+const calcPct = (curr, prev) => {
+  if (!prev || prev === 0) return null; // Honest: insufficient historical data
+  return Math.round(((curr - prev) / prev) * 1000) / 10;
+};
+
+const toIstDateKey = (dt) =>
+  new Date(dt).toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+
+/* ---- 1. CENTRAL 5-OUTLET ANALYTICS (REAL MONGODB, IST, COMPARISONS & SPARKLINES) ---- */
 const getCentralAnalytics = async (req, res, next) => {
   try {
-    const range = ["today", "7d", "30d", "90d"].includes(req.query.range) ? req.query.range : "30d";
-    const rangeStart = getRangeStart(range);
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
+    const range = ["today", "7d", "30d", "90d", "custom"].includes(req.query.range)
+      ? req.query.range
+      : "30d";
+    const { start: rangeStart, end: rangeEnd, todayStart } = getIstBounds(
+      range,
+      req.query.from,
+      req.query.to
+    );
+    const durationMs = Math.max(86400000, rangeEnd.getTime() - rangeStart.getTime() + 1);
+    const prevStart = new Date(rangeStart.getTime() - durationMs);
+    const prevEnd = new Date(rangeStart.getTime() - 1);
 
     const scopedOutletId = resolveScopedOutletId(req, req.query.outletId);
-    const orderMatch = { createdAt: { $gte: rangeStart } };
+    const orderMatch = { createdAt: { $gte: rangeStart, $lte: rangeEnd } };
+    const prevOrderMatch = { createdAt: { $gte: prevStart, $lte: prevEnd } };
     const allTimeOutletMatch = {};
     if (scopedOutletId) {
       orderMatch.outletId = scopedOutletId;
+      prevOrderMatch.outletId = scopedOutletId;
       allTimeOutletMatch.outletId = scopedOutletId;
     }
 
     const [
       outlets,
       ordersInRange,
+      prevOrders,
       todayOrders,
+      totalRegisteredCustomers,
       newCustomers,
+      prevNewCustomers,
       activeRiders,
       unreadAlerts,
       lowStockCount,
+      outOfStockCount,
+      totalProducts,
+      invoicesInRange,
+      shipmentsInRange,
       trendAgg,
       outletAgg,
       topProductsAgg,
       statusAgg,
       peakHoursAgg,
+      recentOrders,
+      recentShipments,
+      recentUsers,
     ] = await Promise.all([
-      Outlet.find({}).select("name code area city isOpen isAcceptingOrders isActive deliveryRadiusKm").sort({ name: 1 }).lean(),
-      Order.find(orderMatch).select("status paymentMethod paymentStatus pricing items createdAt outletId").lean(),
-      Order.find({ ...allTimeOutletMatch, createdAt: { $gte: todayStart } }).select("status pricing").lean(),
-      User.countDocuments({ role: "customer", createdAt: { $gte: rangeStart } }),
-      DeliveryPartner.countDocuments({ isOnline: true, ...(scopedOutletId ? { assignedOutletIds: scopedOutletId } : {}) }),
+      Outlet.find({})
+        .select("name code area city isOpen isAcceptingOrders isActive deliveryRadiusKm")
+        .sort({ code: 1 })
+        .lean(),
+      Order.find(orderMatch)
+        .select("orderNumber userId status paymentMethod paymentStatus pricing items createdAt outletId")
+        .lean(),
+      Order.find(prevOrderMatch).select("status pricing").lean(),
+      Order.find({ ...allTimeOutletMatch, createdAt: { $gte: todayStart } })
+        .select("status pricing")
+        .lean(),
+      User.countDocuments({ role: "customer" }),
+      User.countDocuments({ role: "customer", createdAt: { $gte: rangeStart, $lte: rangeEnd } }),
+      User.countDocuments({ role: "customer", createdAt: { $gte: prevStart, $lte: prevEnd } }),
+      DeliveryPartner.countDocuments({
+        isOnline: true,
+        ...(scopedOutletId ? { assignedOutletIds: scopedOutletId } : {}),
+      }),
       Notification.countDocuments({ targetRole: "admin", isRead: false }),
       Inventory.countDocuments({
         ...(scopedOutletId ? { outletId: scopedOutletId } : {}),
+        stockQty: { $gt: 0 },
         $expr: { $lte: ["$stockQty", "$lowStockThreshold"] },
       }),
+      Inventory.countDocuments({
+        ...(scopedOutletId ? { outletId: scopedOutletId } : {}),
+        stockQty: { $lte: 0 },
+      }),
+      Product.countDocuments({ isActive: { $ne: false } }),
+      Invoice.find({
+        issuedAt: { $gte: rangeStart, $lte: rangeEnd },
+        ...(scopedOutletId ? { outletId: scopedOutletId } : {}),
+      })
+        .select("refundedAmount pricing.taxAmount")
+        .lean(),
+      ShadowfaxShipment.find({
+        createdAt: { $gte: rangeStart, $lte: rangeEnd },
+        ...(scopedOutletId ? { outletId: scopedOutletId } : {}),
+      })
+        .select("orderNumber awbNumber status errorMessage environment createdAt updatedAt")
+        .lean(),
       Order.aggregate([
         { $match: { ...orderMatch, status: { $nin: ["CANCELLED", "REJECTED"] } } },
         {
           $group: {
-            _id: { $dateToString: { format: "%Y-%m-%d", date: "$createdAt" } },
+            _id: {
+              $dateToString: {
+                format: "%Y-%m-%d",
+                date: "$createdAt",
+                timezone: "Asia/Kolkata",
+              },
+            },
             revenue: { $sum: "$pricing.grandTotal" },
             orders: { $sum: 1 },
           },
@@ -140,12 +228,24 @@ const getCentralAnalytics = async (req, res, next) => {
         { $sort: { _id: 1 } },
       ]),
       Order.aggregate([
-        { $match: { createdAt: { $gte: rangeStart }, status: { $nin: ["CANCELLED", "REJECTED"] } } },
+        { $match: { createdAt: { $gte: rangeStart, $lte: rangeEnd } } },
         {
           $group: {
             _id: "$outletId",
-            revenue: { $sum: "$pricing.grandTotal" },
             orders: { $sum: 1 },
+            completedOrders: { $sum: { $cond: [{ $eq: ["$status", "DELIVERED"] }, 1, 0] } },
+            cancelledOrders: {
+              $sum: { $cond: [{ $in: ["$status", ["CANCELLED", "REJECTED"]] }, 1, 0] },
+            },
+            revenue: {
+              $sum: {
+                $cond: [
+                  { $in: ["$status", ["CANCELLED", "REJECTED"]] },
+                  0,
+                  "$pricing.grandTotal",
+                ],
+              },
+            },
           },
         },
       ]),
@@ -160,7 +260,7 @@ const getCentralAnalytics = async (req, res, next) => {
           },
         },
         { $sort: { revenue: -1 } },
-        { $limit: 6 },
+        { $limit: 8 },
       ]),
       Order.aggregate([
         { $match: orderMatch },
@@ -168,15 +268,45 @@ const getCentralAnalytics = async (req, res, next) => {
       ]),
       Order.aggregate([
         { $match: orderMatch },
-        { $group: { _id: { $hour: "$createdAt" }, orders: { $sum: 1 } } },
+        {
+          $group: {
+            _id: { $hour: { date: "$createdAt", timezone: "Asia/Kolkata" } },
+            orders: { $sum: 1 },
+          },
+        },
         { $sort: { _id: 1 } },
       ]),
+      Order.find(allTimeOutletMatch)
+        .select("orderNumber status pricing.grandTotal paymentStatus createdAt")
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .lean(),
+      ShadowfaxShipment.find(allTimeOutletMatch)
+        .select("orderNumber awbNumber status environment updatedAt createdAt")
+        .sort({ updatedAt: -1 })
+        .limit(4)
+        .lean(),
+      User.find({ role: "customer" })
+        .select("name createdAt")
+        .sort({ createdAt: -1 })
+        .limit(3)
+        .lean(),
     ]);
+
+    const refundAmount = invoicesInRange.reduce((s, inv) => s + Number(inv.refundedAmount || 0), 0);
+    const taxTotal = invoicesInRange.reduce((s, inv) => s + Number(inv.pricing?.taxAmount || 0), 0);
 
     const kpis = {
       totalRevenue: 0,
+      grossOrderValue: 0,
+      netBusinessRevenue: 0,
       totalOrders: ordersInRange.length,
+      todayOrders: todayOrders.length,
       newCustomers,
+      totalRegisteredCustomers,
+      activeCustomers: 0,
+      repeatCustomers: 0,
+      totalProducts,
       avgOrderValue: 0,
       todaySales: 0,
       pendingOrders: 0,
@@ -184,42 +314,128 @@ const getCentralAnalytics = async (req, res, next) => {
       outForDelivery: 0,
       deliveredOrders: 0,
       cancelledOrders: 0,
+      refundAmount: Math.round(refundAmount * 100) / 100,
       activeRiders,
       onlinePayments: 0,
       codCollections: 0,
       unreadAlerts,
       lowStockCount,
+      outOfStockCount,
+    };
+
+    const buyerSet = new Set();
+    const buyerOrderCounts = new Map();
+    const paymentAnalytics = {
+      razorpay: 0,
+      cod: 0,
+      paid: 0,
+      pending: 0,
+      failed: 0,
+      refunded: 0,
     };
 
     let validCount = 0;
+    const dailyMap = new Map();
+
     for (const o of ordersInRange) {
       const grand = Number(o.pricing?.grandTotal || 0);
+      const dayKey = toIstDateKey(o.createdAt);
+      const bucket = dailyMap.get(dayKey) || {
+        date: dayKey,
+        orders: 0,
+        validOrders: 0,
+        revenue: 0,
+        completed: 0,
+        pending: 0,
+        cancelled: 0,
+        buyers: new Set(),
+      };
+      bucket.orders += 1;
+
+      if (o.paymentStatus === "PAID") paymentAnalytics.paid += 1;
+      else if (o.paymentStatus === "FAILED") paymentAnalytics.failed += 1;
+      else if (o.paymentStatus === "REFUNDED") paymentAnalytics.refunded += 1;
+      else paymentAnalytics.pending += 1;
+
       if (["CANCELLED", "REJECTED"].includes(o.status)) {
         kpis.cancelledOrders += 1;
+        bucket.cancelled += 1;
+        dailyMap.set(dayKey, bucket);
         continue;
       }
+
       validCount += 1;
       kpis.totalRevenue += grand;
-      if (o.paymentMethod === "COD") kpis.codCollections += grand;
-      else kpis.onlinePayments += grand;
+      kpis.grossOrderValue += grand;
+      bucket.validOrders += 1;
+      bucket.revenue += grand;
+      if (o.userId) bucket.buyers.add(String(o.userId));
+      dailyMap.set(dayKey, bucket);
 
-      if (["ORDER_PLACED", "PAYMENT_CONFIRMED"].includes(o.status)) kpis.pendingOrders += 1;
+      if (o.userId) {
+        const uid = String(o.userId);
+        buyerSet.add(uid);
+        buyerOrderCounts.set(uid, (buyerOrderCounts.get(uid) || 0) + 1);
+      }
+
+      if (o.paymentMethod === "COD") {
+        kpis.codCollections += grand;
+        paymentAnalytics.cod += 1;
+      } else {
+        kpis.onlinePayments += grand;
+        paymentAnalytics.razorpay += 1;
+      }
+
+      if (["ORDER_PLACED", "PAYMENT_CONFIRMED"].includes(o.status)) {
+        kpis.pendingOrders += 1;
+        bucket.pending += 1;
+      }
       if (["ORDER_ACCEPTED", "PREPARING_FOOD", "FOOD_READY"].includes(o.status)) kpis.preparingOrders += 1;
       if (["RIDER_ASSIGNED", "RIDER_PICKED_UP", "ON_THE_WAY", "NEAR_YOUR_LOCATION"].includes(o.status)) kpis.outForDelivery += 1;
-      if (o.status === "DELIVERED") kpis.deliveredOrders += 1;
+      if (o.status === "DELIVERED") {
+        kpis.deliveredOrders += 1;
+        bucket.completed += 1;
+      }
     }
+
+    kpis.grossOrderValue = Math.round(kpis.grossOrderValue * 100) / 100;
+    kpis.totalRevenue = Math.round(kpis.totalRevenue * 100) / 100;
+    kpis.netBusinessRevenue = Math.max(0, Math.round((kpis.grossOrderValue - kpis.refundAmount - taxTotal) * 100) / 100);
     kpis.avgOrderValue = validCount > 0 ? Math.round(kpis.totalRevenue / validCount) : 0;
+    kpis.activeCustomers = buyerSet.size;
+    kpis.repeatCustomers = Array.from(buyerOrderCounts.values()).filter((c) => c >= 2).length;
 
     for (const o of todayOrders) {
       if (!["CANCELLED", "REJECTED"].includes(o.status)) {
         kpis.todaySales += Number(o.pricing?.grandTotal || 0);
       }
     }
+    kpis.todaySales = Math.round(kpis.todaySales * 100) / 100;
 
-    // Build full 5-outlet comparison (includes outlets with 0 orders honestly)
+    let prevRevenue = 0;
+    let prevDelivered = 0;
+    let prevCancelled = 0;
+    for (const o of prevOrders) {
+      if (["CANCELLED", "REJECTED"].includes(o.status)) {
+        prevCancelled += 1;
+      } else {
+        prevRevenue += Number(o.pricing?.grandTotal || 0);
+        if (o.status === "DELIVERED") prevDelivered += 1;
+      }
+    }
+    const comparisons = {
+      totalOrdersPct: calcPct(kpis.totalOrders, prevOrders.length),
+      grossOrderValuePct: calcPct(kpis.grossOrderValue, prevRevenue),
+      deliveredPct: calcPct(kpis.deliveredOrders, prevDelivered),
+      cancelledPct: calcPct(kpis.cancelledOrders, prevCancelled),
+      newCustomersPct: calcPct(newCustomers, prevNewCustomers),
+    };
+
     const outletAggMap = new Map(outletAgg.map((r) => [String(r._id), r]));
     const outletComparison = outlets.map((o) => {
       const hit = outletAggMap.get(String(o._id));
+      const validOrders = hit ? Math.max(0, hit.orders - hit.cancelledOrders) : 0;
+      const rev = hit ? Math.round(hit.revenue) : 0;
       return {
         outletId: String(o._id),
         name: o.name,
@@ -227,12 +443,14 @@ const getCentralAnalytics = async (req, res, next) => {
         code: o.code,
         isOpen: o.isOpen,
         isActive: o.isActive,
-        revenue: hit ? Math.round(hit.revenue) : 0,
+        revenue: rev,
         orders: hit ? hit.orders : 0,
+        completedOrders: hit ? hit.completedOrders : 0,
+        cancelledOrders: hit ? hit.cancelledOrders : 0,
+        avgOrderValue: validOrders > 0 ? Math.round(rev / validOrders) : 0,
       };
     });
 
-    // Orders by category (real product->category mapping)
     const products = await Product.find({}).select("name categoryId").populate("categoryId", "name").lean();
     const prodCatMap = new Map(products.map((p) => [p.name, p.categoryId?.name || "Other"]));
     const catTotals = new Map();
@@ -240,18 +458,72 @@ const getCentralAnalytics = async (req, res, next) => {
       if (["CANCELLED", "REJECTED"].includes(o.status)) continue;
       for (const item of o.items || []) {
         const cat = prodCatMap.get(item.name) || "Other";
-        catTotals.set(cat, (catTotals.get(cat) || 0) + Number(item.quantity || 1));
+        const cur = catTotals.get(cat) || { category: cat, orders: 0, revenue: 0 };
+        cur.orders += Number(item.quantity || 1);
+        cur.revenue += Number(item.lineTotal || 0);
+        catTotals.set(cat, cur);
       }
     }
-    const ordersByCategory = Array.from(catTotals.entries())
-      .map(([category, orders]) => ({ category, orders }))
-      .sort((a, b) => b.orders - a.orders)
+    const ordersByCategory = Array.from(catTotals.values())
+      .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 6);
+
+    const shadowfaxAnalytics = {
+      total: shipmentsInRange.length,
+      booked: shipmentsInRange.filter((s) => s.status === "BOOKED").length,
+      failed: shipmentsInRange.filter((s) => s.status === "FAILED").length,
+      inTransit: shipmentsInRange.filter((s) => ["PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY"].includes(s.status)).length,
+      delivered: shipmentsInRange.filter((s) => s.status === "DELIVERED").length,
+      cancelled: shipmentsInRange.filter((s) => s.status === "CANCELLED").length,
+    };
+
+    const sortedBuckets = Array.from(dailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const sparklines = {
+      orders: sortedBuckets.map((b) => ({ date: b.date, value: b.orders })),
+      revenue: sortedBuckets.map((b) => ({ date: b.date, value: Math.round(b.revenue * 100) / 100 })),
+      avgOrderValue: sortedBuckets.map((b) => ({
+        date: b.date,
+        value: b.validOrders > 0 ? Math.round(b.revenue / b.validOrders) : 0,
+      })),
+      completed: sortedBuckets.map((b) => ({ date: b.date, value: b.completed })),
+      pending: sortedBuckets.map((b) => ({ date: b.date, value: b.pending })),
+      cancelled: sortedBuckets.map((b) => ({ date: b.date, value: b.cancelled })),
+      activeCustomers: sortedBuckets.map((b) => ({ date: b.date, value: b.buyers.size })),
+    };
+
+    const recentActivity = [
+      ...recentOrders.map((o) => ({
+        id: `ord-${o._id}`,
+        type: "ORDER",
+        title: `Order #${o.orderNumber} (${o.status})`,
+        subtitle: `₹${Number(o.pricing?.grandTotal || 0).toFixed(2)} • ${o.paymentStatus}`,
+        timestamp: o.createdAt,
+      })),
+      ...recentShipments.map((s) => ({
+        id: `sfx-${s._id}`,
+        type: "SHADOWFAX",
+        title: `Shadowfax ${s.status}${s.awbNumber ? ` • ${s.awbNumber}` : ""}`,
+        subtitle: `Order #${s.orderNumber} (${s.environment})`,
+        timestamp: s.updatedAt || s.createdAt,
+      })),
+      ...recentUsers.map((u) => ({
+        id: `usr-${u._id}`,
+        type: "CUSTOMER",
+        title: "New Customer Registered",
+        subtitle: u.name || "Customer",
+        timestamp: u.createdAt,
+      })),
+    ]
+      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+      .slice(0, 10);
 
     return sendSuccess(res, {
       range,
       scopedOutletId: scopedOutletId ? String(scopedOutletId) : "all",
       kpis,
+      comparisons,
+      sparklines,
+      recentActivity,
       charts: {
         trend: trendAgg,
         outletComparison,
@@ -259,6 +531,13 @@ const getCentralAnalytics = async (req, res, next) => {
         ordersByCategory,
         statusDistribution: statusAgg,
         peakHours: peakHoursAgg,
+        paymentAnalytics,
+        shadowfaxAnalytics,
+        inventoryAnalytics: {
+          totalActiveProducts: totalProducts,
+          lowStockCount,
+          outOfStockCount,
+        },
       },
       outlets,
     });
@@ -267,30 +546,101 @@ const getCentralAnalytics = async (req, res, next) => {
   }
 };
 
-/* ---- 2. GLOBAL SEARCH ---- */
+/* ---- 2. GLOBAL SEARCH (8 REAL COLLECTIONS, ZERO SENSITIVE FIELDS) ---- */
 const globalSearch = async (req, res, next) => {
   try {
-    const q = String(req.query.q || "").trim();
+    const q = String(req.query.q || "").trim().slice(0, 80);
     if (!q || q.length < 2) {
-      return sendSuccess(res, { orders: [], customers: [], products: [] });
+      return sendSuccess(res, {
+        orders: [],
+        customers: [],
+        products: [],
+        categories: [],
+        outlets: [],
+        coupons: [],
+        invoices: [],
+        shipments: [],
+      });
     }
-    const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    const [orders, customers, products] = await Promise.all([
-      Order.find({ $or: [{ orderNumber: rx }, { contactPhone: rx }, { "deliveryAddress.recipientName": rx }] })
-        .select("orderNumber status pricing.grandTotal createdAt")
-        .sort({ createdAt: -1 })
-        .limit(6)
-        .lean(),
-      User.find({ role: "customer", $or: [{ name: rx }, { mobile: rx }, { email: rx }] })
-        .select("name mobile email loyaltyTier")
-        .limit(6)
-        .lean(),
-      Product.find({ $or: [{ name: rx }, { slug: rx }] })
-        .select("name price discountPrice isAvailable")
-        .limit(6)
-        .lean(),
-    ]);
-    return sendSuccess(res, { orders, customers, products });
+    // Strictly escape regex metacharacters to prevent ReDoS / injection
+    const safe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rx = new RegExp(safe, "i");
+
+    const [orders, customers, products, categories, outlets, coupons, invoices, shipments] =
+      await Promise.all([
+        Order.find({
+          $or: [
+            { orderNumber: rx },
+            { contactPhone: rx },
+            { "deliveryAddress.recipientName": rx },
+          ],
+        })
+          .select("orderNumber status pricing.grandTotal deliveryAddress.recipientName contactPhone createdAt")
+          .sort({ createdAt: -1 })
+          .limit(5)
+          .lean(),
+        User.find({
+          role: "customer",
+          $or: [{ name: rx }, { mobile: rx }, { email: rx }],
+        })
+          .select("name mobile email loyaltyTier")
+          .limit(5)
+          .lean(),
+        Product.find({
+          $or: [{ name: rx }, { slug: rx }, { sku: rx }],
+        })
+          .select("name slug sku price discountPrice isAvailable")
+          .limit(5)
+          .lean(),
+        Category.find({
+          $or: [{ name: rx }, { slug: rx }],
+        })
+          .select("name slug isActive")
+          .limit(5)
+          .lean(),
+        Outlet.find({
+          $or: [{ name: rx }, { code: rx }, { area: rx }, { city: rx }, { pincode: rx }],
+        })
+          .select("name code area city pincode locationVerified")
+          .limit(5)
+          .lean(),
+        Coupon.find({
+          $or: [{ code: rx }, { title: rx }],
+        })
+          .select("code title discountType discountValue isActive")
+          .limit(5)
+          .lean(),
+        Invoice.find({
+          $or: [
+            { invoiceNumber: rx },
+            { orderNumber: rx },
+            { "customer.name": rx },
+            { "customer.mobile": rx },
+          ],
+        })
+          .select("invoiceNumber orderNumber customer.name pricing.grandTotal paymentStatus")
+          .sort({ issuedAt: -1 })
+          .limit(5)
+          .lean(),
+        ShadowfaxShipment.find({
+          $or: [{ awbNumber: rx }, { orderNumber: rx }, { clientOrderId: rx }],
+        })
+          .select("awbNumber orderNumber status environment")
+          .sort({ createdAt: -1 })
+          .limit(5)
+          .lean(),
+      ]);
+
+    return sendSuccess(res, {
+      orders,
+      customers,
+      products,
+      categories,
+      outlets,
+      coupons,
+      invoices,
+      shipments,
+    });
   } catch (err) {
     next(err);
   }

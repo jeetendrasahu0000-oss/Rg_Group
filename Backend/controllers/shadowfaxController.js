@@ -6,6 +6,8 @@ const {
   getConfig,
   safePayload,
   checkServiceability,
+  parseServiceabilityMap,
+  verifyPickupAndDeliveryServiceability,
   createForwardOrder,
   trackShipment,
   cancelShipment,
@@ -73,6 +75,74 @@ const checkPincodeServiceability = async (req, res, next) => {
   }
 };
 
+/* ---- 2b. ADMIN: CHECK ALL OUTLETS PICKUP SERVICEABILITY ---- */
+const checkOutletsServiceability = async (_req, res) => {
+  try {
+    const cfg = getConfig();
+    const envLabel = cfg.isStaging ? "staging" : "production";
+    const outlets = await Outlet.find({}).sort({ code: 1 }).lean();
+    const uniquePins = [
+      ...new Set(
+        outlets
+          .map((o) => String(o.pincode || "").replace(/\D/g, ""))
+          .filter((p) => p.length === 6)
+      ),
+    ];
+
+    let svcMap = new Map();
+    let apiError = null;
+    if (uniquePins.length > 0) {
+      try {
+        const result = await checkServiceability(uniquePins);
+        svcMap = parseServiceabilityMap(result.data);
+      } catch (err) {
+        apiError = err?.message || "Shadowfax serviceability API failed.";
+      }
+    }
+
+    const results = outlets.map((o) => {
+      const pin = String(o.pincode || "").replace(/\D/g, "");
+      const hasValidFormat = pin.length === 6;
+      const serviceable = hasValidFormat && svcMap.has(pin);
+      return {
+        _id: o._id,
+        code: o.code,
+        name: o.name,
+        area: o.area,
+        city: o.city,
+        addressLine: o.addressLine,
+        pincode: pin || null,
+        locationVerified: Boolean(o.locationVerified),
+        isActive: Boolean(o.isActive),
+        serviceable,
+        services: serviceable ? svcMap.get(pin) : [],
+        environment: envLabel,
+        note: !hasValidFormat
+          ? "Missing or incomplete 6-digit outlet pickup PIN."
+          : apiError
+          ? `Serviceability check failed: ${apiError}`
+          : serviceable
+          ? `Pickup PIN ${pin} is serviceable on Shadowfax ${envLabel}.`
+          : `Valid Indian PIN ${pin}, but NOT serviceable on Shadowfax ${envLabel}. (Staging & production PIN coverage differ.)`,
+      };
+    });
+
+    return sendSuccess(res, {
+      environment: envLabel,
+      baseUrl: cfg.baseUrl,
+      isStaging: cfg.isStaging,
+      apiError,
+      outlets: results,
+      note:
+        envLabel === "staging"
+          ? "Shadowfax staging only supports provider test PINs (e.g. 560068, 560102). Production Indore serviceability must be verified separately using production API credentials."
+          : "Live production Shadowfax serviceability results.",
+    });
+  } catch (err) {
+    return sendError(res, err.message || "Could not verify outlet serviceability.", 502);
+  }
+};
+
 /* ---- 3. ADMIN: SHIP ORDER WITH SHADOWFAX (MANUAL APPROVAL REQUIRED) ---- */
 const shipOrderWithShadowfax = async (req, res, next) => {
   try {
@@ -128,8 +198,31 @@ const shipOrderWithShadowfax = async (req, res, next) => {
       .filter(Boolean)
       .join(", ");
     const outletAddrLine = `${outlet.addressLine}, ${outlet.area}`;
-    const outletPincode = String(outlet.pincode || "").replace(/\D/g, "") || "452001";
-    const custPincode = String(order.deliveryAddress?.pincode || "").replace(/\D/g, "") || "452001";
+    const outletPincode = String(outlet.pincode || "").replace(/\D/g, "");
+    const custPincode = String(order.deliveryAddress?.pincode || "").replace(/\D/g, "");
+
+    // Strictly verify BOTH outlet pickup PIN and customer delivery PIN via live Shadowfax API
+    if (!isTestBooking) {
+      let svcCheck;
+      try {
+        svcCheck = await verifyPickupAndDeliveryServiceability(outletPincode, custPincode);
+      } catch (svcErr) {
+        return sendError(
+          res,
+          `Could not verify Shadowfax serviceability right now: ${svcErr.message || "Provider error"}`,
+          502
+        );
+      }
+      if (!svcCheck.ok) {
+        return sendError(res, svcCheck.message, 422, {
+          failedSide: svcCheck.failedSide,
+          environment: svcCheck.environment,
+          pickup: svcCheck.pickup,
+          delivery: svcCheck.delivery,
+          bookingBlocked: true,
+        });
+      }
+    }
 
     const payload = {
       order_details: {
@@ -534,6 +627,7 @@ const runStagingTestBooking = async (req, res) => {
 module.exports = {
   getStatus,
   checkPincodeServiceability,
+  checkOutletsServiceability,
   shipOrderWithShadowfax,
   getShipmentTracking,
   listShipments,

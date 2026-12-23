@@ -18,8 +18,8 @@ const ActionMenu = ({ items = [], label = "Actions" }) => {
   const positionMenu = () => {
     const rect = triggerRef.current?.getBoundingClientRect();
     if (!rect) return;
-    const menuWidth = 196;
-    const estimatedHeight = Math.min(visibleItems.length * 38 + 16, 300);
+    const menuWidth = 224;
+    const estimatedHeight = Math.min(visibleItems.length * 42 + 16, 360);
     const spaceBelow = window.innerHeight - rect.bottom;
     const top =
       spaceBelow < estimatedHeight && rect.top > estimatedHeight
@@ -96,7 +96,7 @@ const ActionMenu = ({ items = [], label = "Actions" }) => {
             ref={menuRef}
             role="menu"
             style={{ top: coords.top, left: coords.left }}
-            className="fixed z-[90] w-[196px] overflow-hidden rounded-2xl border border-[#790d16]/15 bg-white p-1.5 shadow-2xl"
+            className="fixed z-[90] w-[224px] overflow-hidden rounded-2xl border border-[#790d16]/15 bg-white p-1.5 shadow-2xl"
           >
             {visibleItems.map((item) => {
               const Icon = item.icon;
@@ -106,15 +106,23 @@ const ActionMenu = ({ items = [], label = "Actions" }) => {
                   type="button"
                   role="menuitem"
                   disabled={item.disabled}
+                  title={item.disabledReason || item.title || undefined}
                   onClick={() => handleSelect(item)}
-                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
+                  className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
                     item.danger
                       ? "text-red-700 hover:bg-red-50"
                       : "text-[#33221c] hover:bg-[#fff5f3] hover:text-[#790d16]"
                   }`}
                 >
-                  {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
-                  <span className="truncate">{item.label}</span>
+                  {Icon && <Icon className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate">{item.label}</span>
+                    {item.disabled && item.disabledReason && (
+                      <span className="mt-0.5 block text-[10px] font-normal leading-tight text-red-600">
+                        {item.disabledReason}
+                      </span>
+                    )}
+                  </span>
                 </button>
               );
             })}

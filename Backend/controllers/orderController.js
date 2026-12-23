@@ -6,6 +6,7 @@ const { sendSuccess, sendError } = require("../utils/apiResponse");
 const { resolveEligibleOutlet, calculateCartPricing } = require("../services/checkoutService");
 const { getIO } = require("../sockets");
 const { validateIndianPincode } = require("../services/routingService");
+const { isOutletOpenNowIST } = require("../utils/outletHours");
 const { env } = require("../config/env");
 const { ensureInvoiceForOrder } = require("../services/invoiceService");
 const { sendNewOrderPush, sendCustomerOrderPush } = require("../services/pushService");
@@ -220,11 +221,19 @@ const createOrder = async (req, res, next) => {
       });
     }
 
-    // Strict verified outlet & real road-distance enforcement (no straight-line bypass)
+    // Strict verified outlet, IST business hours & real road-distance enforcement
     if (outlet.locationVerified === false || (outlet.locationStatus && outlet.locationStatus !== "VERIFIED")) {
       return sendError(res, "Selected outlet location is pending verification. Live ordering is paused.", 422, {
         serviceable: false,
         reason: "OUTLET_UNVERIFIED",
+      });
+    }
+    const hoursCheck = isOutletOpenNowIST(outlet);
+    if (!hoursCheck.open) {
+      return sendError(res, hoursCheck.message, 422, {
+        serviceable: false,
+        reason: hoursCheck.reason,
+        nextOpeningLabel: hoursCheck.nextOpeningLabel,
       });
     }
     if (

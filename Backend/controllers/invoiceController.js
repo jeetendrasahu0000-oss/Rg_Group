@@ -65,14 +65,22 @@ const downloadInvoicePdf = async (req, res, next) => {
     if (!result.invoice) return sendError(res, result.message, result.status);
 
     const pdf = await generateInvoicePdfBuffer(result.invoice);
+    const safeFilename = String(result.invoice.invoiceNumber || "invoice")
+      .replace(/[^A-Za-z0-9_-]/g, "");
+
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader(
-      "Content-Disposition",
-      `attachment; filename="${result.invoice.invoiceNumber}.pdf"`
-    );
+    res.setHeader("Content-Disposition", `attachment; filename="${safeFilename}.pdf"`);
+    res.setHeader("Content-Length", pdf.length);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
     return res.send(pdf);
   } catch (err) {
-    next(err);
+    console.error("[invoice:pdf] generation error:", err?.message || err);
+    return sendError(
+      res,
+      err?.statusCode === 422 ? err.message : "Failed to generate invoice PDF.",
+      err?.statusCode || 500
+    );
   }
 };
 

@@ -40,13 +40,20 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileDown,
+  Printer,
+  Share2,
+  XCircle,
+  SlidersHorizontal,
 } from "lucide-react";
 
 import api, { API_BASE_URL } from "../services/api";
 import { useAuth } from "../context/AuthContext";
 import { getSocket } from "../services/socket";
-import InvoiceActions from "../components/InvoiceActions";
+import InvoiceActions, { fetchInvoicePdfBlobUrl } from "../components/InvoiceActions";
+import InvoiceDocument from "../components/InvoiceDocument";
 import ActionMenu from "../components/admin/ActionMenu";
+import AnalyticsOverview from "../components/admin/AnalyticsOverview";
 import AdminCatalog from "./AdminCatalog";
 import AdminCms from "./AdminCms";
 import Support from "./Support";
@@ -61,20 +68,83 @@ const ALL_ROLES = [
   "support_staff",
 ];
 
-const playRing = () => {
+// Unique RG Biryani King Royal Indian musical ringtone (Raag Bhupali pentatonic motif)
+// Plays continuously for 30s per cycle and stops immediately when stopRing() is called.
+let activeRingCtx = null;
+let activeRingTimers = [];
+
+const getStoredRingVolume = () => {
   try {
+    const v = Number(localStorage.getItem("rg_admin_ring_volume"));
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.7;
+  } catch {
+    return 0.7;
+  }
+};
+
+const stopRing = () => {
+  activeRingTimers.forEach((t) => clearTimeout(t));
+  activeRingTimers = [];
+  if (activeRingCtx) {
+    try {
+      activeRingCtx.close();
+    } catch {
+      // ignore
+    }
+    activeRingCtx = null;
+  }
+};
+
+const playRing = (durationMs = 30000) => {
+  try {
+    stopRing();
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) return;
     const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(860, ctx.currentTime);
-    gain.gain.setValueAtTime(0.09, ctx.currentTime);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.28);
+    activeRingCtx = ctx;
+    const vol = Math.max(0.02, getStoredRingVolume() * 0.16);
+
+    // Raag Bhupali ascending/descending notes (Sa Re Ga Pa Dha Sa' Dha Pa Ga Re Sa)
+    const motif = [
+      [261.63, 0.24], [293.66, 0.24], [329.63, 0.28], [392.00, 0.34],
+      [440.00, 0.28], [523.25, 0.45], [440.00, 0.24], [392.00, 0.30],
+      [329.63, 0.26], [293.66, 0.24], [261.63, 0.55], [0, 0.65],
+    ];
+    const motifSecs = motif.reduce((s, [, d]) => s + d, 0);
+    const totalSecs = Math.max(4, durationMs / 1000);
+    let offset = ctx.currentTime + 0.02;
+    const endAt = ctx.currentTime + totalSecs;
+
+    while (offset < endAt) {
+      for (const [freq, dur] of motif) {
+        if (offset >= endAt) break;
+        if (freq > 0) {
+          const osc = ctx.createOscillator();
+          const harm = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "triangle";
+          harm.type = "sine";
+          osc.frequency.setValueAtTime(freq, offset);
+          harm.frequency.setValueAtTime(freq * 1.5, offset); // soft tanpura fifth
+          gain.gain.setValueAtTime(0.0001, offset);
+          gain.gain.exponentialRampToValueAtTime(vol, offset + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0001, offset + dur);
+          osc.connect(gain);
+          harm.connect(gain);
+          gain.connect(ctx.destination);
+          osc.start(offset);
+          harm.start(offset);
+          osc.stop(offset + dur + 0.02);
+          harm.stop(offset + dur + 0.02);
+        }
+        offset += dur;
+      }
+    }
+
+    const cleanup = setTimeout(() => {
+      if (activeRingCtx === ctx) stopRing();
+    }, durationMs + 150);
+    activeRingTimers.push(cleanup);
   } catch {
     // autoplay blocked until user gesture
   }
@@ -184,6 +254,13 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
   const [notice, setNotice] = useState("");
   const [globalQuery, setGlobalQuery] = useState("");
   const [searchResults, setSearchResults] = useState(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchActiveIdx, setSearchActiveIdx] = useState(-1);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const searchBoxRef = useRef(null);
+  const searchInputRef = useRef(null);
 
   // Core data states
   const [analytics, setAnalytics] = useState(null);
@@ -227,13 +304,18 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
     paymentMethod: "all",
     paymentStatus: "all",
   });
+  const [previewInvoice, setPreviewInvoice] = useState(null);
+  const [previewPdfBusy, setPreviewPdfBusy] = useState(false);
+  const [previewError, setPreviewError] = useState("");
   const [users, setUsers] = useState([]);
   const [alerts, setAlerts] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [sfxStatus, setSfxStatus] = useState(null);
   const [sfxShipments, setSfxShipments] = useState([]);
-  const [sfxPincode, setSfxPincode] = useState("452001");
+  const [sfxPincode, setSfxPincode] = useState("452010");
   const [sfxServiceResult, setSfxServiceResult] = useState(null);
+  const [sfxOutletCheck, setSfxOutletCheck] = useState(null);
+  const [sfxOutletChecking, setSfxOutletChecking] = useState(false);
 
   useEffect(() => {
     soundRef.current = soundOn;
@@ -244,14 +326,22 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
     }
   }, [soundOn]);
 
-  // Repeat alert chime every 6 seconds while any order remains pending acceptance
+  const [ringVolume, setRingVolume] = useState(getStoredRingVolume);
+
+  // Repeat full 30-second Royal Indian musical ringtone cycle until acknowledged
   useEffect(() => {
-    if (!pendingOrderAlerts.length || !soundOn) return undefined;
-    playRing();
+    if (!pendingOrderAlerts.length || !soundOn) {
+      stopRing();
+      return undefined;
+    }
+    playRing(30000);
     const timer = setInterval(() => {
-      if (soundRef.current) playRing();
-    }, 6000);
-    return () => clearInterval(timer);
+      if (soundRef.current) playRing(30000);
+    }, 30500);
+    return () => {
+      clearInterval(timer);
+      stopRing();
+    };
   }, [pendingOrderAlerts.length, soundOn]);
 
   const flash = (msg) => {
@@ -394,23 +484,41 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
     loadTabData(tab);
   }, [tab, selectedOutlet, dateRange, loadTabData]);
 
-  // Global header search debounce
+  // Global header search debounce with loading state & click-outside close
   useEffect(() => {
     const q = globalQuery.trim();
     if (q.length < 2) {
       setSearchResults(null);
+      setSearchLoading(false);
+      setSearchOpen(false);
+      setSearchActiveIdx(-1);
       return;
     }
+    setSearchLoading(true);
+    setSearchOpen(true);
     const t = setTimeout(async () => {
       try {
         const { data } = await api.get("/api/central-admin/search", { params: { q } });
         setSearchResults(data);
+        setSearchActiveIdx(0);
       } catch {
         setSearchResults(null);
+      } finally {
+        setSearchLoading(false);
       }
-    }, 280);
+    }, 260);
     return () => clearTimeout(t);
   }, [globalQuery]);
+
+  useEffect(() => {
+    const onDocDown = (e) => {
+      if (searchBoxRef.current && !searchBoxRef.current.contains(e.target)) {
+        setSearchOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocDown);
+    return () => document.removeEventListener("mousedown", onDocDown);
+  }, []);
 
   // Real-time Socket.IO alerts + multi-admin acknowledgement sync
   useEffect(() => {
@@ -557,7 +665,7 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
   const charts = analytics?.charts || {};
 
   return (
-    <div className="flex min-h-screen bg-gradient-to-br from-[#faf6f0] via-[#fffdf9] to-[#f4ece3] text-[#33221c]">
+    <div className="flex h-dvh w-full overflow-hidden bg-gradient-to-br from-[#faf6f0] via-[#fffdf9] to-[#f4ece3] text-[#33221c]">
       {/* Live Socket Toast */}
       {livePopup && (
         <div className="fixed right-4 top-20 z-50 w-72 rounded-2xl border border-[#f8c28b] bg-[#790d16] p-4 text-white shadow-2xl">
@@ -575,9 +683,9 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
         />
       )}
 
-      {/* CENTRAL SIDEBAR */}
+      {/* CENTRAL SIDEBAR (Permanently Fixed 100vh on desktop, drawer on mobile) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-64 shrink-0 flex-col border-r border-[#790d16]/12 bg-[#fffdf9] shadow-sm transition-transform lg:sticky lg:top-0 lg:z-40 lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-50 flex h-dvh w-64 shrink-0 flex-col border-r border-[#790d16]/12 bg-[#fffdf9] shadow-sm transition-transform lg:z-40 lg:translate-x-0 ${
           sidebarOpen ? "translate-x-0" : "-translate-x-full"
         }`}
       >
@@ -600,7 +708,7 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <nav className="flex-1 overflow-y-auto overscroll-contain px-3 py-4 space-y-5">
           {sidebarGroups.map((group) => (
             <div key={group.title}>
               <p className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-widest text-[#790d16]/55">
@@ -645,31 +753,90 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
         </nav>
       </aside>
 
-      {/* MAIN WORKSPACE */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* TOP HEADER */}
-        <header className="sticky top-0 z-30 border-b border-[#790d16]/10 bg-[#fffdf9]/95 px-4 py-3 backdrop-blur-md sm:px-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
+      {/* MAIN WORKSPACE (Offset by fixed sidebar width on desktop, independently scrollable) */}
+      <div className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden lg:pl-64">
+        {/* TOP HEADER (Slim 58px on mobile, compact aligned bar on desktop) */}
+        <header className="relative z-30 shrink-0 border-b border-[#790d16]/10 bg-[#fffdf9]/95 px-3 backdrop-blur-md md:px-6 md:py-2.5">
+          <div className="flex h-[58px] items-center justify-between gap-2 md:h-auto">
+            {/* Left: Hamburger (mobile) + Compact Logo (mobile/tablet) + Welcome */}
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="rounded-xl border border-[#790d16]/15 p-2 text-[#790d16] lg:hidden"
+                aria-label="Open admin menu"
+                className="shrink-0 rounded-lg border border-[#790d16]/15 bg-white p-1.5 text-[#790d16] lg:hidden"
               >
-                <Menu className="h-5 w-5" />
+                <Menu className="h-4 w-4" />
               </button>
-              <div>
-                <h1 className="text-base font-bold text-[#33221c] sm:text-lg">
-                  Welcome, <span className="text-[#790d16]">{user?.name || "Admin"}</span>
+              <img
+                src={logo}
+                alt="RG Biryani King"
+                className="h-7 w-7 shrink-0 object-contain lg:hidden"
+              />
+              <div className="min-w-0">
+                <h1 className="truncate text-xs font-bold leading-tight text-[#33221c] sm:text-sm md:text-base">
+                  <span className="hidden md:inline">Welcome, </span>
+                  <span className="text-[#790d16]">{user?.name || "Admin"}</span>
                 </h1>
-                <p className="text-[11px] text-[#6b5a54]">
+                <p className="hidden text-[10px] text-[#6b5a54] md:block">
                   Centralized 5-Outlet Pure Veg Command Center
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {/* GLOBAL 5-OUTLET SELECTOR */}
+            {/* Right Mobile Compact Icons (< md) */}
+            <div className="flex shrink-0 items-center gap-1 md:hidden">
+              <button
+                type="button"
+                aria-label="Search dashboard"
+                onClick={() => {
+                  setMobileSearchOpen((v) => !v);
+                  setMobileFiltersOpen(false);
+                  setTimeout(() => searchInputRef.current?.focus(), 60);
+                }}
+                className={`rounded-lg border p-1.5 transition ${
+                  mobileSearchOpen
+                    ? "border-[#790d16] bg-[#790d16] text-white"
+                    : "border-[#790d16]/15 bg-white text-[#790d16]"
+                }`}
+              >
+                <Search className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="Toggle filters"
+                onClick={() => {
+                  setMobileFiltersOpen((v) => !v);
+                  setMobileSearchOpen(false);
+                }}
+                className={`rounded-lg border p-1.5 transition ${
+                  mobileFiltersOpen
+                    ? "border-[#790d16] bg-[#790d16] text-white"
+                    : "border-[#790d16]/15 bg-white text-[#790d16]"
+                }`}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                aria-label={soundOn ? "Mute order alerts" : "Enable order alerts"}
+                onClick={() => setSoundOn((s) => !s)}
+                className="rounded-lg border border-[#790d16]/15 bg-white p-1.5 text-[#790d16]"
+              >
+                {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                aria-label="Refresh data"
+                onClick={() => loadTabData(tab)}
+                className="rounded-lg border border-[#790d16]/15 bg-white p-1.5 text-[#790d16]"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Right Desktop Controls (>= md) */}
+            <div className="hidden shrink-0 items-center gap-2 md:flex">
               <select
                 value={selectedOutlet}
                 onChange={(e) => setSelectedOutlet(e.target.value)}
@@ -683,24 +850,25 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                 ))}
               </select>
 
-              {/* DATE RANGE SELECTOR */}
               <select
                 value={dateRange}
                 onChange={(e) => setDateRange(e.target.value)}
                 className="rounded-xl border border-[#790d16]/15 bg-white px-3 py-1.5 text-xs text-[#33221c]"
               >
                 <option value="today">Today</option>
-                <option value="7d">Last 7 Days</option>
-                <option value="30d">Last 30 Days</option>
-                <option value="90d">Last 90 Days</option>
+                <option value="7d">7 Days</option>
+                <option value="30d">30 Days</option>
+                <option value="90d">90 Days</option>
               </select>
 
               <button
                 type="button"
                 onClick={() => exportCsv("/api/super-admin/orders/export", "rg-orders-report.csv")}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-[#15803d] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#166534]"
+                className="inline-flex items-center gap-1 rounded-xl bg-[#15803d] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#166534]"
+                title="Export CSV report"
               >
-                <Download className="h-3.5 w-3.5" /> Report
+                <Download className="h-3.5 w-3.5" />
+                <span>Report</span>
               </button>
 
               <button
@@ -723,156 +891,257 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
             </div>
           </div>
 
-          {/* GLOBAL SEARCH */}
-          <div className="relative mt-2.5 max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-[#790d16]/60" />
-            <input
-              value={globalQuery}
-              onChange={(e) => setGlobalQuery(e.target.value)}
-              placeholder="Search orders, customers or products..."
-              className="w-full rounded-xl border border-[#790d16]/15 bg-white py-1.5 pl-9 pr-3 text-xs focus:border-[#790d16] focus:outline-none"
-            />
-            {searchResults && (
-              <div className="absolute left-0 right-0 top-9 z-40 max-h-72 overflow-y-auto rounded-2xl border border-[#790d16]/15 bg-white p-3 text-xs shadow-xl space-y-2">
-                {searchResults.orders?.length > 0 && (
-                  <div>
-                    <p className="text-[10px] font-semibold uppercase text-[#790d16]">Orders</p>
-                    {searchResults.orders.map((o) => (
+          {/* Expandable Mobile Filters Strip (hidden by default so mobile header stays ~58px) */}
+          {mobileFiltersOpen && (
+            <div className="flex items-center gap-1.5 border-t border-[#790d16]/10 py-2 md:hidden">
+              <select
+                value={selectedOutlet}
+                onChange={(e) => setSelectedOutlet(e.target.value)}
+                className="min-w-0 flex-1 rounded-lg border border-[#790d16]/20 bg-white px-2 py-1.5 text-[11px] font-medium text-[#790d16]"
+              >
+                <option value="all">All Outlets ({outlets.length || 5})</option>
+                {outlets.map((o) => (
+                  <option key={o._id} value={o._id}>
+                    {o.area} ({o.code})
+                  </option>
+                ))}
+              </select>
+              <select
+                value={dateRange}
+                onChange={(e) => setDateRange(e.target.value)}
+                className="shrink-0 rounded-lg border border-[#790d16]/15 bg-white px-2 py-1.5 text-[11px] text-[#33221c]"
+              >
+                <option value="today">Today</option>
+                <option value="7d">7 Days</option>
+                <option value="30d">30 Days</option>
+                <option value="90d">90 Days</option>
+              </select>
+              <button
+                type="button"
+                onClick={() => exportCsv("/api/super-admin/orders/export", "rg-orders-report.csv")}
+                className="inline-flex shrink-0 items-center rounded-lg bg-[#15803d] p-1.5 text-white"
+                title="Export CSV"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* GLOBAL SEARCH (Overlay/expandable on mobile, always inline on md+ desktop) */}
+          <div
+            ref={searchBoxRef}
+            className={`relative w-full ${
+              mobileSearchOpen ? "border-t border-[#790d16]/10 py-2 md:border-t-0 md:py-0 md:pt-2" : "hidden md:block md:pt-2"
+            }`}
+          >
+            {(() => {
+              const qTrim = globalQuery.trim();
+              const escapeRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const highlight = (text = "") => {
+                const str = String(text || "");
+                if (!qTrim || qTrim.length < 2) return str;
+                const parts = str.split(new RegExp(`(${escapeRx(qTrim)})`, "gi"));
+                return parts.map((part, i) =>
+                  part.toLowerCase() === qTrim.toLowerCase() ? (
+                    <mark key={i} className="rounded bg-[#f8c28b]/60 px-0.5 text-[#5a0a11]">
+                      {part}
+                    </mark>
+                  ) : (
+                    part
+                  )
+                );
+              };
+
+              const flatItems = searchResults
+                ? [
+                    ...(searchResults.orders || []).map((o) => ({
+                      key: `ord-${o._id}`,
+                      group: "Orders",
+                      title: `#${o.orderNumber}`,
+                      meta: `${o.deliveryAddress?.recipientName || "Customer"} • ₹${o.pricing?.grandTotal ?? 0} • ${o.status}`,
+                      onSelect: () => {
+                        setOrderSearch(o.orderNumber);
+                        setTab("orders");
+                      },
+                    })),
+                    ...(searchResults.customers || []).map((c) => ({
+                      key: `cust-${c._id}`,
+                      group: "Customers",
+                      title: c.name || "Customer",
+                      meta: `${c.mobile || "-"} ${c.email ? `• ${c.email}` : ""}`,
+                      onSelect: () => setTab("customers"),
+                    })),
+                    ...(searchResults.products || []).map((p) => ({
+                      key: `prod-${p._id}`,
+                      group: "Products",
+                      title: p.name,
+                      meta: `₹${p.discountPrice ?? p.price}${p.sku ? ` • ${p.sku}` : ""} • ${p.isAvailable ? "In Stock" : "Out"}`,
+                      onSelect: () => setTab("menu"),
+                    })),
+                    ...(searchResults.categories || []).map((cat) => ({
+                      key: `cat-${cat._id}`,
+                      group: "Categories",
+                      title: cat.name,
+                      meta: cat.isActive ? "Active" : "Disabled",
+                      onSelect: () => setTab("categories"),
+                    })),
+                    ...(searchResults.outlets || []).map((out) => ({
+                      key: `out-${out._id}`,
+                      group: "Outlets",
+                      title: `${out.code} — ${out.area}`,
+                      meta: `${out.city || ""} ${out.pincode ? `• PIN ${out.pincode}` : ""}`,
+                      onSelect: () => setTab("outlets"),
+                    })),
+                    ...(searchResults.coupons || []).map((cp) => ({
+                      key: `cp-${cp._id}`,
+                      group: "Coupons",
+                      title: cp.code,
+                      meta: `${cp.title} • ${cp.discountType === "PERCENTAGE" ? `${cp.discountValue}%` : `₹${cp.discountValue}`}`,
+                      onSelect: () => setTab("coupons"),
+                    })),
+                    ...(searchResults.invoices || []).map((inv) => ({
+                      key: `inv-${inv._id}`,
+                      group: "Invoices",
+                      title: inv.invoiceNumber,
+                      meta: `#${inv.orderNumber} • ${inv.customer?.name || "Customer"} • ₹${inv.pricing?.grandTotal ?? 0}`,
+                      onSelect: () => {
+                        setBilling((p) => ({ ...p, q: inv.invoiceNumber }));
+                        setTab("billing");
+                      },
+                    })),
+                    ...(searchResults.shipments || []).map((sh) => ({
+                      key: `sh-${sh._id}`,
+                      group: "Shadowfax Shipments",
+                      title: sh.awbNumber ? `AWB ${sh.awbNumber}` : `#${sh.orderNumber}`,
+                      meta: `Order #${sh.orderNumber} • ${sh.status} (${sh.environment})`,
+                      onSelect: () => setTab("shipments"),
+                    })),
+                  ]
+                : [];
+
+              const runItem = (item) => {
+                item.onSelect();
+                setSearchOpen(false);
+                setMobileSearchOpen(false);
+                setGlobalQuery("");
+                setSearchActiveIdx(-1);
+              };
+
+              return (
+                <>
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#790d16]/60 md:top-[calc(50%+4px)]" />
+                  <input
+                    ref={searchInputRef}
+                    value={globalQuery}
+                    onFocus={() => {
+                      if (qTrim.length >= 2) setSearchOpen(true);
+                    }}
+                    onChange={(e) => setGlobalQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setSearchOpen(false);
+                        setMobileSearchOpen(false);
+                      } else if (e.key === "ArrowDown" && flatItems.length > 0) {
+                        e.preventDefault();
+                        setSearchOpen(true);
+                        setSearchActiveIdx((i) => (i + 1) % flatItems.length);
+                      } else if (e.key === "ArrowUp" && flatItems.length > 0) {
+                        e.preventDefault();
+                        setSearchActiveIdx((i) => (i <= 0 ? flatItems.length - 1 : i - 1));
+                      } else if (e.key === "Enter" && searchOpen && flatItems[searchActiveIdx]) {
+                        e.preventDefault();
+                        runItem(flatItems[searchActiveIdx]);
+                      }
+                    }}
+                    placeholder="Search orders, customers, products, categories, outlets, coupons, invoices, AWB..."
+                    className="w-full rounded-xl border border-[#790d16]/15 bg-white py-2 pl-9 pr-14 text-xs focus:border-[#790d16] focus:outline-none focus:ring-2 focus:ring-[#790d16]/15"
+                  />
+                  <div className="absolute right-2.5 top-2 flex items-center gap-1.5">
+                    {searchLoading && (
+                      <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[#790d16]/25 border-t-[#790d16]" />
+                    )}
+                    {globalQuery && (
                       <button
-                        key={o._id}
                         type="button"
+                        aria-label="Clear search"
                         onClick={() => {
-                          setOrderSearch(o.orderNumber);
-                          setTab("orders");
                           setGlobalQuery("");
+                          setSearchResults(null);
+                          setSearchOpen(false);
                         }}
-                        className="block w-full rounded-lg px-2 py-1 text-left hover:bg-[#fff5f3]"
+                        className="rounded-full p-0.5 text-[#6b5a54] hover:bg-[#fff3ec] hover:text-[#790d16]"
                       >
-                        #{o.orderNumber} • ₹{o.pricing?.grandTotal} ({o.status})
+                        <X className="h-3.5 w-3.5" />
                       </button>
-                    ))}
+                    )}
                   </div>
-                )}
-                {searchResults.customers?.length > 0 && (
-                  <div>
-                    <p className="text-[10px] font-semibold uppercase text-[#790d16]">Customers</p>
-                    {searchResults.customers.map((c) => (
-                      <div key={c._id} className="px-2 py-1">
-                        {c.name} • {c.mobile}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {searchResults.products?.length > 0 && (
-                  <div>
-                    <p className="text-[10px] font-semibold uppercase text-[#790d16]">Products</p>
-                    {searchResults.products.map((p) => (
-                      <div key={p._id} className="px-2 py-1">
-                        {p.name} • ₹{p.discountPrice ?? p.price}
-                      </div>
-                    ))}
-                  </div>
-                )}
-                {!searchResults.orders?.length &&
-                  !searchResults.customers?.length &&
-                  !searchResults.products?.length && (
-                    <p className="text-[#6b5a54]">No matches found.</p>
+
+                  {searchOpen && qTrim.length >= 2 && (
+                    <div className="absolute left-0 right-0 top-10 z-50 max-h-80 overflow-y-auto overscroll-contain rounded-2xl border border-[#790d16]/15 bg-white p-2 text-xs shadow-2xl">
+                      {searchLoading && flatItems.length === 0 ? (
+                        <p className="px-3 py-4 text-center text-[#6b5a54]">Searching live records...</p>
+                      ) : flatItems.length === 0 ? (
+                        <p className="px-3 py-4 text-center text-[#6b5a54]">
+                          No results found for &ldquo;{qTrim}&rdquo;.
+                        </p>
+                      ) : (
+                        flatItems.map((item, idx) => {
+                          const prevGroup = idx > 0 ? flatItems[idx - 1].group : null;
+                          const isActive = idx === searchActiveIdx;
+                          return (
+                            <div key={item.key}>
+                              {item.group !== prevGroup && (
+                                <p className="mt-1.5 px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#790d16]/70">
+                                  {item.group}
+                                </p>
+                              )}
+                              <button
+                                type="button"
+                                onMouseEnter={() => setSearchActiveIdx(idx)}
+                                onClick={() => runItem(item)}
+                                className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition ${
+                                  isActive ? "bg-[#fff3ec] text-[#790d16]" : "hover:bg-[#fff8f4]"
+                                }`}
+                              >
+                                <span className="min-w-0">
+                                  <span className="block truncate font-semibold">
+                                    {highlight(item.title)}
+                                  </span>
+                                  <span className="block truncate text-[10px] text-[#6b5a54]">
+                                    {highlight(item.meta)}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 rounded-full bg-[#790d16]/8 px-2 py-0.5 text-[9px] font-semibold text-[#790d16]">
+                                  Open
+                                </span>
+                              </button>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
                   )}
-              </div>
-            )}
+                </>
+              );
+            })()}
           </div>
         </header>
 
-        {/* CONTENT */}
-        <main className="min-w-0 flex-1 space-y-5 p-4 sm:p-6">
+        {/* CONTENT (Independently scrollable area — header & sidebar stay fixed) */}
+        <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain space-y-4 p-3 pb-24 sm:space-y-5 sm:p-6 lg:pb-6">
           {notice && (
             <div className="rounded-xl border border-[#15803d]/25 bg-[#f0fdf4] px-4 py-2 text-xs text-[#15803d]">
               {notice}
             </div>
           )}
 
-          {/* 1. DASHBOARD & ANALYTICS */}
+          {/* 1. DASHBOARD & ANALYTICS (Premium RG Biryani King Overview) */}
           {(tab === "dashboard" || tab === "analytics") && (
-            <div className="space-y-5">
-              {/* 13 Live KPI Cards */}
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-                {[
-                  { label: "Total Revenue", val: `₹${Math.round(kpis.totalRevenue || 0).toLocaleString("en-IN")}`, cls: "text-[#790d16]" },
-                  { label: "Total Orders", val: kpis.totalOrders || 0, cls: "text-[#33221c]" },
-                  { label: "New Customers", val: kpis.newCustomers || 0, cls: "text-[#15803d]" },
-                  { label: "Avg Order Value", val: `₹${kpis.avgOrderValue || 0}`, cls: "text-[#b45309]" },
-                  { label: "Today's Sales", val: `₹${Math.round(kpis.todaySales || 0).toLocaleString("en-IN")}`, cls: "text-[#15803d]" },
-                  { label: "Pending Orders", val: kpis.pendingOrders || 0, cls: "text-amber-700" },
-                  { label: "Preparing", val: kpis.preparingOrders || 0, cls: "text-orange-700" },
-                  { label: "Out for Delivery", val: kpis.outForDelivery || 0, cls: "text-blue-700" },
-                  { label: "Delivered", val: kpis.deliveredOrders || 0, cls: "text-[#15803d]" },
-                  { label: "Cancelled", val: kpis.cancelledOrders || 0, cls: "text-red-700" },
-                  { label: "Active Riders", val: kpis.activeRiders || 0, cls: "text-[#15803d]" },
-                  { label: "Online Payments", val: `₹${Math.round(kpis.onlinePayments || 0).toLocaleString("en-IN")}`, cls: "text-[#790d16]" },
-                  { label: "COD Collections", val: `₹${Math.round(kpis.codCollections || 0).toLocaleString("en-IN")}`, cls: "text-[#b45309]" },
-                  { label: "Low-Stock Alerts", val: kpis.lowStockCount || 0, cls: "text-red-700" },
-                  { label: "Unread Alerts", val: kpis.unreadAlerts || 0, cls: "text-[#790d16]" },
-                ].map((card) => (
-                  <div
-                    key={card.label}
-                    className="rounded-2xl border border-[#790d16]/10 bg-white p-4 shadow-[0_4px_16px_rgba(51,34,28,0.04)]"
-                  >
-                    <p className="text-[11px] font-medium text-[#6b5a54]">{card.label}</p>
-                    <p className={`mt-1.5 text-xl font-bold ${card.cls}`}>{card.val}</p>
-                  </div>
-                ))}
-              </div>
-
-              {/* Charts Grid */}
-              <div className="grid gap-5 lg:grid-cols-2">
-                <div className="rounded-3xl border border-[#790d16]/10 bg-white p-5 shadow-xs">
-                  <h2 className="mb-4 text-sm font-bold text-[#33221c]">
-                    Revenue & Orders Trend
-                  </h2>
-                  <BarChart
-                    data={charts.trend || []}
-                    labelKey="_id"
-                    valueKey="revenue"
-                    prefix="₹"
-                    color="from-[#790d16] to-[#f8c28b]"
-                  />
-                </div>
-
-                <div className="rounded-3xl border border-[#790d16]/10 bg-white p-5 shadow-xs">
-                  <h2 className="mb-4 text-sm font-bold text-[#33221c]">
-                    5-Outlet Revenue Comparison
-                  </h2>
-                  <BarChart
-                    data={charts.outletComparison || []}
-                    labelKey="area"
-                    valueKey="revenue"
-                    prefix="₹"
-                    color="from-[#15803d] to-[#4ade80]"
-                  />
-                </div>
-
-                <div className="rounded-3xl border border-[#790d16]/10 bg-white p-5 shadow-xs">
-                  <h2 className="mb-4 text-sm font-bold text-[#33221c]">Top Selling Products</h2>
-                  <BarChart
-                    data={charts.topProducts || []}
-                    labelKey="_id"
-                    valueKey="revenue"
-                    prefix="₹"
-                    color="from-[#b45309] to-[#fbbf24]"
-                  />
-                </div>
-
-                <div className="rounded-3xl border border-[#790d16]/10 bg-white p-5 shadow-xs">
-                  <h2 className="mb-4 text-sm font-bold text-[#33221c]">Orders by Category</h2>
-                  <BarChart
-                    data={charts.ordersByCategory || []}
-                    labelKey="category"
-                    valueKey="orders"
-                    color="from-[#790d16] to-[#15803d]"
-                  />
-                </div>
-              </div>
-            </div>
+            <AnalyticsOverview
+              analytics={analytics}
+              onNavigateTab={(target) => setTab(target)}
+              onSelectOutlet={(outletId) => setSelectedOutlet(outletId)}
+            />
           )}
 
           {/* 2. ORDERS (REAL-TIME WORKFLOW CONTROL + SEPARATE SHADOWFAX STATUS) */}
@@ -1060,33 +1329,151 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                             <span className="text-[10px] text-[#6b5a54]">Not booked</span>
                           )}
                         </td>
-                        <td className="py-2.5 flex flex-wrap items-center gap-1.5">
-                          <InvoiceActions idOrOrderNumber={o.orderNumber} grandTotal={o.pricing?.grandTotal} compact />
-                          {!["CANCELLED", "REJECTED"].includes(o.status) && (!sh || sh.status !== "BOOKED") && (
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const { data } = await api.post(`/api/shadowfax/orders/${o._id}/ship`, {
-                                    weightKg: 0.5,
-                                    isTestBooking: false,
-                                  });
-                                  flash(
-                                    data?.shipment?.awbNumber
-                                      ? `Shipped! AWB: ${data.shipment.awbNumber}`
-                                      : data?.message || "Shipment created."
-                                  );
-                                  loadTabData("orders");
-                                } catch (err) {
-                                  flash(err.userMessage || err.response?.data?.message || "Shadowfax booking failed.");
-                                  loadTabData("orders");
-                                }
-                              }}
-                              className="rounded-full bg-[#15803d] px-2.5 py-1 text-[10px] font-medium text-white hover:bg-[#166534]"
-                            >
-                              Ship Shadowfax
-                            </button>
-                          )}
+                        <td className="py-2.5 text-center">
+                          <ActionMenu
+                            label={`Actions for order ${o.orderNumber}`}
+                            items={[
+                              {
+                                id: "view",
+                                label: "View Order",
+                                icon: Eye,
+                                onClick: () => navigate(`/orders/${o.orderNumber}/track`),
+                              },
+                              {
+                                id: "pdf",
+                                label: "Download Invoice PDF",
+                                icon: FileDown,
+                                disabled: ["CANCELLED", "REJECTED"].includes(o.status) || o.paymentStatus === "FAILED",
+                                disabledReason: "No invoice for cancelled/failed order",
+                                onClick: async () => {
+                                  try {
+                                    const { url, filename } = await fetchInvoicePdfBlobUrl(o.orderNumber);
+                                    const a = document.createElement("a");
+                                    a.href = url;
+                                    a.download = filename;
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    a.remove();
+                                    setTimeout(() => URL.revokeObjectURL(url), 5000);
+                                  } catch (err) {
+                                    flash(err?.message || "Could not generate invoice PDF.");
+                                  }
+                                },
+                              },
+                              {
+                                id: "print",
+                                label: "Print Invoice",
+                                icon: Printer,
+                                disabled: ["CANCELLED", "REJECTED"].includes(o.status) || o.paymentStatus === "FAILED",
+                                disabledReason: "No invoice for cancelled/failed order",
+                                onClick: () => {
+                                  const invoicePath = `/invoice/${encodeURIComponent(o.orderNumber)}?print=1`;
+                                  const win = window.open(invoicePath, "_blank", "noopener");
+                                  if (!win) navigate(invoicePath);
+                                },
+                              },
+                              {
+                                id: "share",
+                                label: "Share Invoice",
+                                icon: Share2,
+                                disabled: ["CANCELLED", "REJECTED"].includes(o.status) || o.paymentStatus === "FAILED",
+                                disabledReason: "No invoice for cancelled/failed order",
+                                onClick: async () => {
+                                  const shareUrl = `${window.location.origin}/invoice/${encodeURIComponent(o.orderNumber)}`;
+                                  const text = `RG Biryani King Invoice — Order #${o.orderNumber} (₹${Number(o.pricing?.grandTotal || 0).toFixed(2)})`;
+                                  if (navigator.share) {
+                                    try {
+                                      await navigator.share({ title: `Order #${o.orderNumber}`, text, url: shareUrl });
+                                      return;
+                                    } catch (err) {
+                                      if (err?.name === "AbortError") return;
+                                    }
+                                  }
+                                  try {
+                                    await navigator.clipboard.writeText(`${text} ${shareUrl}`);
+                                    flash("Invoice link copied to clipboard!");
+                                  } catch {
+                                    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+                                  }
+                                },
+                              },
+                              {
+                                id: "ship",
+                                label: "Ship with Shadowfax",
+                                icon: Truck,
+                                hidden: !["admin", "super_admin"].includes(user?.role),
+                                disabled:
+                                  ["CANCELLED", "REJECTED", "DELIVERED"].includes(o.status) ||
+                                  ["BOOKED", "PICKED_UP", "IN_TRANSIT", "OUT_FOR_DELIVERY", "DELIVERED"].includes(sh?.status),
+                                disabledReason: ["CANCELLED", "REJECTED"].includes(o.status)
+                                  ? "Order is cancelled/rejected"
+                                  : o.status === "DELIVERED"
+                                  ? "Order already delivered"
+                                  : sh?.awbNumber
+                                  ? `Already booked (${sh.awbNumber})`
+                                  : undefined,
+                                onClick: async () => {
+                                  try {
+                                    const { data } = await api.post(`/api/shadowfax/orders/${o._id}/ship`, {
+                                      weightKg: 0.5,
+                                      isTestBooking: false,
+                                    });
+                                    flash(
+                                      data?.shipment?.awbNumber
+                                        ? `Shipped! AWB: ${data.shipment.awbNumber}`
+                                        : data?.message || "Shipment created."
+                                    );
+                                    loadTabData("orders");
+                                  } catch (err) {
+                                    flash(
+                                      err.response?.data?.message ||
+                                        err.userMessage ||
+                                        "Shadowfax booking blocked."
+                                    );
+                                    loadTabData("orders");
+                                  }
+                                },
+                              },
+                              {
+                                id: "track",
+                                label: `Track Shipment (${sh?.awbNumber || ""})`,
+                                icon: MapPin,
+                                hidden: !sh?.awbNumber,
+                                onClick: () => {
+                                  if (sh?.trackingUrl) {
+                                    window.open(sh.trackingUrl, "_blank", "noopener,noreferrer");
+                                  } else {
+                                    navigate(`/orders/${o.orderNumber}/track`);
+                                  }
+                                },
+                              },
+                              {
+                                id: "cancel-shipment",
+                                label: "Cancel Shipment",
+                                icon: XCircle,
+                                danger: true,
+                                hidden:
+                                  !["admin", "super_admin"].includes(user?.role) ||
+                                  !sh ||
+                                  !["BOOKED", "PICKED_UP"].includes(sh.status),
+                                confirmTitle: "Cancel Shadowfax Shipment?",
+                                confirmMessage: `Cancel shipment ${sh?.awbNumber || sh?.clientOrderId || ""} for order #${o.orderNumber}?`,
+                                onClick: async () => {
+                                  try {
+                                    await api.post(`/api/shadowfax/shipments/${sh._id}/cancel`);
+                                    flash("Shadowfax shipment cancelled.");
+                                    loadTabData("orders");
+                                  } catch (err) {
+                                    flash(
+                                      err.response?.data?.message ||
+                                        err.userMessage ||
+                                        "Could not cancel shipment."
+                                    );
+                                  }
+                                },
+                              },
+                            ]}
+                          />
                         </td>
                       </tr>
                     );})}
@@ -1428,6 +1815,80 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                 )}
               </div>
 
+              {/* Per-Outlet Pickup PIN Serviceability Test */}
+              <div className="rounded-3xl border border-[#790d16]/12 bg-white p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-[#790d16]">Outlet Pickup PIN Serviceability</h2>
+                    <p className="text-[11px] text-[#6b5a54]">
+                      Verifies every outlet&apos;s real pickup PIN against Shadowfax ({sfxStatus?.env || "staging"}) separately from customer delivery PINs.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={sfxOutletChecking}
+                    onClick={async () => {
+                      setSfxOutletChecking(true);
+                      try {
+                        const { data } = await api.get("/api/shadowfax/outlets-serviceability");
+                        setSfxOutletCheck(data);
+                      } catch (err) {
+                        setSfxOutletCheck({ apiError: err.userMessage || "Failed to check outlets." });
+                      } finally {
+                        setSfxOutletChecking(false);
+                      }
+                    }}
+                    className="rounded-full bg-[#15803d] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-60"
+                  >
+                    {sfxOutletChecking ? "Checking..." : "Test All 5 Outlets"}
+                  </button>
+                </div>
+
+                {sfxOutletCheck?.note && (
+                  <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                    <strong>{sfxOutletCheck.environment?.toUpperCase()} NOTE:</strong> {sfxOutletCheck.note}
+                  </p>
+                )}
+                {sfxOutletCheck?.apiError && (
+                  <p className="rounded-xl bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                    {sfxOutletCheck.apiError}
+                  </p>
+                )}
+                {Array.isArray(sfxOutletCheck?.outlets) && (
+                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                    {sfxOutletCheck.outlets.map((o) => (
+                      <div
+                        key={o._id || o.code}
+                        className="rounded-2xl border border-[#790d16]/12 bg-[#fffaf6] p-3.5 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-[#790d16]">{o.code} — {o.area}</p>
+                            <p className="text-[11px] text-[#6b5a54]">Pickup PIN: <strong>{o.pincode || "Missing"}</strong></p>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              o.serviceable
+                                ? "bg-[#15803d]/12 text-[#15803d]"
+                                : "bg-red-100 text-red-700"
+                            }`}
+                          >
+                            {o.serviceable ? "Serviceable" : "Not Serviceable"}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-[10px] text-[#6b5a54]">{o.note}</p>
+                        <p className="mt-1 text-[10px] font-semibold">
+                          Location:{" "}
+                          <span className={o.locationVerified ? "text-[#15803d]" : "text-amber-700"}>
+                            {o.locationVerified ? "Verified" : "Needs Verification"}
+                          </span>
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="rounded-3xl border border-[#790d16]/12 bg-white p-5 overflow-x-auto space-y-3">
                 <h2 className="text-base font-bold">Shipments &amp; Request History ({sfxShipments.length})</h2>
                 {sfxShipments.length === 0 ? (
@@ -1591,58 +2052,305 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
           {tab === "billing" && (
             <div className="space-y-4">
               {billing.summary && (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 sm:gap-3 lg:grid-cols-6">
                   {[
-                    { label: "Gross Order Value", val: `₹${billing.summary.grossOrderValue}` },
-                    { label: "Net Business Revenue", val: `₹${billing.summary.netBusinessRevenue}` },
-                    { label: "Total Sales", val: `₹${billing.summary.totalSales}` },
-                    { label: "Refunds", val: `₹${billing.summary.refundsTotal}` },
+                    { label: "Gross Order Value", val: `₹${Number(billing.summary.grossOrderValue || 0).toFixed(2)}` },
+                    { label: "Net Revenue", val: `₹${Number(billing.summary.netBusinessRevenue || 0).toFixed(2)}` },
+                    { label: "Total Sales", val: `₹${Number(billing.summary.totalSales || 0).toFixed(2)}` },
+                    { label: "Delivery Fees", val: `₹${Number(billing.summary.deliveryCollected || 0).toFixed(2)}` },
+                    { label: "Tax (CGST+SGST)", val: `₹${Number(billing.summary.taxCollected || 0).toFixed(2)}` },
+                    { label: "Refunds", val: `₹${Number(billing.summary.refundsTotal || 0).toFixed(2)}` },
                   ].map((k) => (
-                    <div key={k.label} className="rounded-2xl border border-[#790d16]/10 bg-white p-4">
-                      <p className="text-[11px] text-[#6b5a54]">{k.label}</p>
-                      <p className="mt-1 text-xl font-bold text-[#790d16]">{k.val}</p>
+                    <div key={k.label} className="min-w-0 rounded-2xl border border-[#790d16]/10 bg-white p-3.5 sm:p-4">
+                      <p className="truncate text-[10px] font-medium text-[#6b5a54] sm:text-[11px]">{k.label}</p>
+                      <p className="mt-1 truncate text-base font-bold text-[#790d16] sm:text-lg">{k.val}</p>
                     </div>
                   ))}
                 </div>
               )}
-              <div className="rounded-3xl border border-[#790d16]/10 bg-white p-5 shadow-xs">
+
+              <div className="rounded-3xl border border-[#790d16]/10 bg-white p-4 shadow-xs sm:p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-base font-bold">Invoices ({billing.invoices.length})</h2>
-                  <button
-                    type="button"
-                    onClick={() => exportCsv("/api/invoices/admin/export", "rg-billing.csv")}
-                    className="inline-flex items-center gap-1 rounded-full border border-[#790d16]/25 px-3.5 py-1.5 text-xs font-medium text-[#790d16]"
+                  <div>
+                    <h2 className="text-base font-bold text-[#241916]">Invoices ({billing.invoices.length})</h2>
+                    <p className="text-[11px] text-[#6b5a54]">
+                      Real MongoDB food bills • PDF download &amp; print ready
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => loadTabData("billing")}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#790d16]/25 px-3 py-1.5 text-xs font-medium text-[#790d16] hover:bg-[#fff5f3]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportCsv("/api/invoices/admin/export", "rg-billing.csv")}
+                      className="inline-flex items-center gap-1 rounded-full bg-[#15803d] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#166534]"
+                    >
+                      <Download className="h-3.5 w-3.5" /> CSV
+                    </button>
+                  </div>
+                </div>
+
+                {/* Search & Filters */}
+                <div className="mb-4 grid gap-2 sm:grid-cols-3">
+                  <input
+                    type="search"
+                    placeholder="Search invoice #, order #, customer, mobile..."
+                    value={billing.q}
+                    onChange={(e) => setBilling((p) => ({ ...p, q: e.target.value }))}
+                    className="w-full rounded-xl border border-[#790d16]/15 bg-[#fffaf6] px-3 py-2 text-xs text-[#241916] focus:border-[#790d16] focus:outline-none"
+                  />
+                  <select
+                    value={billing.paymentMethod}
+                    onChange={(e) => setBilling((p) => ({ ...p, paymentMethod: e.target.value }))}
+                    className="w-full rounded-xl border border-[#790d16]/15 bg-[#fffaf6] px-3 py-2 text-xs text-[#241916]"
                   >
-                    <Download className="h-3.5 w-3.5" /> CSV
-                  </button>
+                    <option value="all">All Payment Methods</option>
+                    <option value="RAZORPAY">RAZORPAY</option>
+                    <option value="UPI">UPI</option>
+                    <option value="CARD">CARD</option>
+                    <option value="NETBANKING">NETBANKING</option>
+                    <option value="COD">COD</option>
+                  </select>
+                  <select
+                    value={billing.paymentStatus}
+                    onChange={(e) => setBilling((p) => ({ ...p, paymentStatus: e.target.value }))}
+                    className="w-full rounded-xl border border-[#790d16]/15 bg-[#fffaf6] px-3 py-2 text-xs text-[#241916]"
+                  >
+                    <option value="all">All Payment Statuses</option>
+                    <option value="PAID">PAID</option>
+                    <option value="PENDING">PENDING</option>
+                    <option value="FAILED">FAILED</option>
+                    <option value="REFUNDED">REFUNDED</option>
+                  </select>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[680px] text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[#790d16]/12 text-[#790d16]">
-                        <th className="py-2 pr-3">Invoice</th>
-                        <th className="py-2 pr-3">Customer</th>
-                        <th className="py-2 pr-3">Total</th>
-                        <th className="py-2 pr-3">Status</th>
-                        <th className="py-2">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
+
+                {billing.invoices.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-[#790d16]/20 py-10 text-center text-xs text-[#6b5a54]">
+                    No invoices found matching the current filters.
+                  </p>
+                ) : (
+                  <>
+                    {/* Mobile Cards (< md) */}
+                    <div className="space-y-3 md:hidden">
                       {billing.invoices.map((inv) => (
-                        <tr key={inv._id} className="border-b border-[#790d16]/8">
-                          <td className="py-2 pr-3 font-semibold">{inv.invoiceNumber}</td>
-                          <td className="py-2 pr-3">{inv.customer?.name}</td>
-                          <td className="py-2 pr-3 font-semibold text-[#790d16]">₹{inv.pricing?.grandTotal}</td>
-                          <td className="py-2 pr-3">{inv.status}</td>
-                          <td className="py-2">
-                            <InvoiceActions idOrOrderNumber={inv.invoiceNumber} grandTotal={inv.pricing?.grandTotal} compact />
-                          </td>
-                        </tr>
+                        <div
+                          key={inv._id}
+                          className="rounded-2xl border border-[#e6d5c8] bg-[#fffaf6] p-3.5"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="truncate text-xs font-bold text-[#790d16]">
+                                {inv.invoiceNumber}
+                              </p>
+                              <p className="text-[11px] text-[#6b5a54]">
+                                Order #{inv.orderNumber}
+                              </p>
+                            </div>
+                            <span className="shrink-0 text-sm font-bold text-[#790d16]">
+                              ₹{Number(inv.pricing?.grandTotal || 0).toFixed(2)}
+                            </span>
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#241916]">
+                            <span className="font-semibold">{inv.customer?.name || "Customer"}</span>
+                            {inv.customer?.mobile && (
+                              <span className="text-[#6b5a54]">• {inv.customer.mobile}</span>
+                            )}
+                          </div>
+
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span className="rounded-full bg-[#790d16]/10 px-2 py-0.5 text-[10px] font-bold text-[#790d16]">
+                              {inv.paymentMethod}
+                            </span>
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                inv.paymentStatus === "PAID"
+                                  ? "bg-[#15803d]/12 text-[#15803d]"
+                                  : inv.paymentStatus === "FAILED"
+                                  ? "bg-red-100 text-red-700"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {inv.paymentStatus}
+                            </span>
+                            <span className="text-[10px] text-[#6b5a54]">
+                              {new Date(inv.issuedAt).toLocaleDateString("en-IN", {
+                                timeZone: "Asia/Kolkata",
+                                day: "2-digit",
+                                month: "short",
+                                year: "numeric",
+                              })}
+                            </span>
+                          </div>
+
+                          <div className="mt-3 border-t border-[#e6d5c8] pt-2.5">
+                            <InvoiceActions
+                              idOrOrderNumber={inv.invoiceNumber}
+                              grandTotal={inv.pricing?.grandTotal}
+                              compact
+                              onView={() => {
+                                setPreviewError("");
+                                setPreviewInvoice(inv);
+                              }}
+                            />
+                          </div>
+                        </div>
                       ))}
-                    </tbody>
-                  </table>
-                </div>
+                    </div>
+
+                    {/* Desktop Table (>= md) */}
+                    <div className="hidden overflow-x-auto md:block">
+                      <table className="w-full min-w-[760px] text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-[#790d16]/15 text-[#790d16]">
+                            <th className="py-2.5 pr-3">Invoice</th>
+                            <th className="py-2.5 pr-3">Date (IST)</th>
+                            <th className="py-2.5 pr-3">Customer</th>
+                            <th className="py-2.5 pr-3">Payment</th>
+                            <th className="py-2.5 pr-3 text-right">Total</th>
+                            <th className="py-2.5 pr-3">Status</th>
+                            <th className="py-2.5">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {billing.invoices.map((inv) => (
+                            <tr key={inv._id} className="border-b border-[#790d16]/8 hover:bg-[#fffaf6]">
+                              <td className="py-2.5 pr-3">
+                                <p className="font-bold text-[#790d16]">{inv.invoiceNumber}</p>
+                                <p className="text-[10px] text-[#6b5a54]">#{inv.orderNumber}</p>
+                              </td>
+                              <td className="whitespace-nowrap py-2.5 pr-3 text-[#6b5a54]">
+                                {new Date(inv.issuedAt).toLocaleDateString("en-IN", {
+                                  timeZone: "Asia/Kolkata",
+                                  day: "2-digit",
+                                  month: "short",
+                                  year: "numeric",
+                                })}
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                <p className="font-medium text-[#241916]">{inv.customer?.name || "Customer"}</p>
+                                <p className="text-[10px] text-[#6b5a54]">{inv.customer?.mobile || "-"}</p>
+                              </td>
+                              <td className="py-2.5 pr-3">
+                                <span className="rounded-full bg-[#790d16]/10 px-2 py-0.5 text-[10px] font-bold text-[#790d16]">
+                                  {inv.paymentMethod}
+                                </span>
+                                <span
+                                  className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                    inv.paymentStatus === "PAID"
+                                      ? "bg-[#15803d]/12 text-[#15803d]"
+                                      : inv.paymentStatus === "FAILED"
+                                      ? "bg-red-100 text-red-700"
+                                      : "bg-amber-100 text-amber-800"
+                                  }`}
+                                >
+                                  {inv.paymentStatus}
+                                </span>
+                              </td>
+                              <td className="whitespace-nowrap py-2.5 pr-3 text-right font-bold text-[#790d16]">
+                                ₹{Number(inv.pricing?.grandTotal || 0).toFixed(2)}
+                              </td>
+                              <td className="py-2.5 pr-3 text-[11px] font-medium">{inv.status}</td>
+                              <td className="py-2.5">
+                                <InvoiceActions
+                                  idOrOrderNumber={inv.invoiceNumber}
+                                  grandTotal={inv.pricing?.grandTotal}
+                                  compact
+                                  onView={() => {
+                                    setPreviewError("");
+                                    setPreviewInvoice(inv);
+                                  }}
+                                />
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
               </div>
+
+              {/* Invoice Preview Modal */}
+              {previewInvoice && (
+                <div
+                  className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/55 p-2 sm:p-6 print:hidden"
+                  onClick={() => setPreviewInvoice(null)}
+                >
+                  <div
+                    className="relative my-2 w-full max-w-[820px] rounded-2xl bg-[#f8f1ea] p-3 shadow-2xl sm:p-5"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-[#790d16]">
+                        Invoice Preview — {previewInvoice.invoiceNumber}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={previewPdfBusy}
+                          onClick={async () => {
+                            setPreviewPdfBusy(true);
+                            setPreviewError("");
+                            try {
+                              const { url, filename } = await fetchInvoicePdfBlobUrl(
+                                previewInvoice.invoiceNumber
+                              );
+                              const a = document.createElement("a");
+                              a.href = url;
+                              a.download = filename;
+                              document.body.appendChild(a);
+                              a.click();
+                              a.remove();
+                              setTimeout(() => URL.revokeObjectURL(url), 5000);
+                            } catch (err) {
+                              setPreviewError(err.message || "Could not generate invoice PDF.");
+                            } finally {
+                              setPreviewPdfBusy(false);
+                            }
+                          }}
+                          className="rounded-full bg-[#790d16] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#5a0a11] disabled:opacity-60"
+                        >
+                          {previewPdfBusy ? "Generating..." : "Download PDF"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const url = `/invoice/${encodeURIComponent(
+                              previewInvoice.invoiceNumber
+                            )}?print=1`;
+                            const win = window.open(url, "_blank", "noopener");
+                            if (!win) {
+                              window.location.href = url;
+                            }
+                          }}
+                          className="rounded-full border border-[#790d16]/30 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#790d16] hover:bg-[#fff5f3]"
+                        >
+                          Print / Save as PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewInvoice(null)}
+                          className="rounded-full border border-[#790d16]/25 bg-white px-3 py-1.5 text-xs font-semibold text-[#241916]"
+                        >
+                          Close
+                        </button>
+                      </div>
+                    </div>
+                    {previewError && (
+                      <p className="mb-3 rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                        {previewError}
+                      </p>
+                    )}
+                    <InvoiceDocument invoice={previewInvoice} />
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1844,12 +2552,32 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
                       <strong>{soundOn ? "ON" : "MUTED"}</strong> • Repeating chime active while pending orders wait.
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1.5 rounded-full border border-[#790d16]/15 bg-[#fffaf5] px-3 py-1 text-[11px] font-medium text-[#33221c]">
+                      Vol
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step="0.05"
+                        value={ringVolume}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setRingVolume(v);
+                          try {
+                            localStorage.setItem("rg_admin_ring_volume", String(v));
+                          } catch {}
+                        }}
+                        className="w-16 accent-[#790d16]"
+                      />
+                    </label>
                     <button
                       type="button"
                       onClick={() => {
-                        setSoundOn((s) => !s);
-                        if (!soundOn) playRing();
+                        const next = !soundOn;
+                        setSoundOn(next);
+                        if (next) playRing(4200);
+                        else stopRing();
                       }}
                       className="rounded-full border border-[#790d16]/25 px-4 py-1.5 font-medium text-[#790d16]"
                     >
@@ -2214,6 +2942,37 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
             </div>
           )}
         </main>
+
+        {/* Mobile Bottom Quick-Nav Bar */}
+        <nav
+          aria-label="Admin mobile quick navigation"
+          className="fixed inset-x-0 bottom-0 z-30 border-t border-[#790d16]/12 bg-[#fffdf9]/95 px-1 py-1.5 backdrop-blur-md lg:hidden"
+        >
+          <div className="grid grid-cols-5 items-center">
+            {[
+              { id: "dashboard", label: "Home", Icon: LayoutDashboard },
+              { id: "orders", label: "Orders", Icon: ShoppingBag },
+              { id: "menu", label: "Menu", Icon: UtensilsCrossed },
+              { id: "outlets", label: "Outlets", Icon: Store },
+              { id: "shipments", label: "Shadowfax", Icon: Truck },
+            ].map(({ id, label, Icon }) => {
+              const active = tab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setTab(id)}
+                  className={`flex flex-col items-center gap-0.5 rounded-xl py-1.5 text-[10px] font-semibold transition ${
+                    active ? "bg-[#790d16]/10 text-[#790d16]" : "text-[#6b5a54]"
+                  }`}
+                >
+                  <Icon className="h-4 w-4" />
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </div>
     </div>
   );

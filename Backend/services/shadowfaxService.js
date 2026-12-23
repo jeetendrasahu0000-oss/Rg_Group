@@ -166,11 +166,109 @@ const cancelShipment = async (requestId) => {
   return { ok: true, data: safePayload(checkResponse(res)) };
 };
 
+/**
+ * Parses Shadowfax serviceability API response into a map of { "560068": ["Large","Regular"] }
+ */
+const parseServiceabilityMap = (data) => {
+  const map = new Map();
+  if (Array.isArray(data)) {
+    for (const row of data) {
+      const code = String(row?.code ?? row?.pincode ?? "").replace(/\D/g, "");
+      if (code.length === 6) {
+        map.set(code, Array.isArray(row?.services) ? row.services : []);
+      }
+    }
+  }
+  return map;
+};
+
+/**
+ * Checks BOTH outlet pickup PIN and customer delivery PIN separately
+ * against the real Shadowfax serviceability API.
+ * Never labels a valid 6-digit Indian PIN code as "invalid".
+ */
+const verifyPickupAndDeliveryServiceability = async (pickupPinRaw, deliveryPinRaw) => {
+  const cfg = getConfig();
+  const envLabel = cfg.isStaging ? "staging" : "production";
+  const pickupPin = String(pickupPinRaw || "").replace(/\D/g, "");
+  const deliveryPin = String(deliveryPinRaw || "").replace(/\D/g, "");
+
+  if (pickupPin.length !== 6) {
+    return {
+      ok: false,
+      failedSide: "PICKUP",
+      environment: envLabel,
+      pickup: { pincode: pickupPin || "-", serviceable: false, services: [], reason: "Outlet pickup PIN code is missing or not 6 digits." },
+      delivery: { pincode: deliveryPin || "-", serviceable: false, services: [], reason: "Not checked." },
+      message: "Outlet pickup PIN code is missing or incomplete. Please update it in Central Admin → Outlets.",
+    };
+  }
+  if (deliveryPin.length !== 6) {
+    return {
+      ok: false,
+      failedSide: "DELIVERY",
+      environment: envLabel,
+      pickup: { pincode: pickupPin, serviceable: false, services: [], reason: "Not checked." },
+      delivery: { pincode: deliveryPin || "-", serviceable: false, services: [], reason: "Customer delivery PIN code is missing or not 6 digits." },
+      message: "Customer delivery PIN code is missing or incomplete.",
+    };
+  }
+
+  const pinsToCheck = [...new Set([pickupPin, deliveryPin])];
+  const res = await checkServiceability(pinsToCheck);
+  const svcMap = parseServiceabilityMap(res.data);
+
+  const pickupServices = svcMap.get(pickupPin) || [];
+  const deliveryServices = svcMap.get(deliveryPin) || [];
+  const pickupOk = svcMap.has(pickupPin);
+  const deliveryOk = svcMap.has(deliveryPin);
+
+  let failedSide = null;
+  let message = `Both pickup (${pickupPin}) and delivery (${deliveryPin}) PIN codes are serviceable on Shadowfax ${envLabel}.`;
+
+  if (!pickupOk && !deliveryOk) {
+    failedSide = "BOTH";
+    message = `Outlet pickup PIN ${pickupPin} and customer delivery PIN ${deliveryPin} are valid Indian PIN codes, but neither is serviceable on Shadowfax ${envLabel} (${cfg.baseUrl}). Staging and production PIN coverage can differ.`;
+  } else if (!pickupOk) {
+    failedSide = "PICKUP";
+    message = `Outlet pickup PIN ${pickupPin} is a valid Indian PIN code, but it is NOT serviceable on Shadowfax ${envLabel} (${cfg.baseUrl}). Shipment booking is blocked until Shadowfax enables ${pickupPin} or production credentials are configured.`;
+  } else if (!deliveryOk) {
+    failedSide = "DELIVERY";
+    message = `Customer delivery PIN ${deliveryPin} is a valid Indian PIN code, but it is NOT serviceable on Shadowfax ${envLabel} (${cfg.baseUrl}). Shipment booking is blocked.`;
+  }
+
+  return {
+    ok: pickupOk && deliveryOk,
+    failedSide,
+    environment: envLabel,
+    baseUrl: cfg.baseUrl,
+    pickup: {
+      pincode: pickupPin,
+      serviceable: pickupOk,
+      services: pickupServices,
+      reason: pickupOk
+        ? `Serviceable on Shadowfax ${envLabel}.`
+        : `Not serviceable on Shadowfax ${envLabel}.`,
+    },
+    delivery: {
+      pincode: deliveryPin,
+      serviceable: deliveryOk,
+      services: deliveryServices,
+      reason: deliveryOk
+        ? `Serviceable on Shadowfax ${envLabel}.`
+        : `Not serviceable on Shadowfax ${envLabel}.`,
+    },
+    message,
+  };
+};
+
 module.exports = {
   getConfig,
   safePayload,
   isShadowfaxFailure,
   checkServiceability,
+  parseServiceabilityMap,
+  verifyPickupAndDeliveryServiceability,
   createForwardOrder,
   trackShipment,
   cancelShipment,

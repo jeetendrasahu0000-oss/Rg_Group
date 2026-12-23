@@ -2,6 +2,7 @@ const { OAuth2Client } = require("google-auth-library");
 const { User, Otp, RefreshToken } = require("../models/mongo");
 const { generateOTP, hashOTP, verifyOTP: checkOTP } = require("../utils/otp");
 const {
+  REFRESH_TTL_MS,
   hashToken,
   isAdminRole,
   generateAccessToken,
@@ -47,9 +48,9 @@ const setRefreshCookie = (res, refreshToken) => {
   res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
     httpOnly: true,
     secure: env.isProd,
-    sameSite: "lax",
+    sameSite: env.isProd ? "none" : "lax",
     path: "/api/auth",
-    maxAge: 30 * 24 * 60 * 60 * 1000,
+    maxAge: REFRESH_TTL_MS, // 90 days persistent session
   });
 };
 
@@ -57,7 +58,7 @@ const clearRefreshCookie = (res) => {
   res.clearCookie(REFRESH_COOKIE_NAME, {
     httpOnly: true,
     secure: env.isProd,
-    sameSite: "lax",
+    sameSite: env.isProd ? "none" : "lax",
     path: "/api/auth",
   });
 };

@@ -3,7 +3,8 @@ const crypto = require("crypto");
 const { env } = require("../config/env");
 
 const ACCESS_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || "15m";
-const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "30d";
+const REFRESH_EXPIRES_IN = process.env.JWT_REFRESH_EXPIRES_IN || "90d";
+const REFRESH_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const hashToken = (token) =>
   crypto.createHash("sha256").update(String(token)).digest("hex");
@@ -81,13 +82,14 @@ const verifyProfileToken = (token) => {
 };
 
 const getRefreshExpiryDate = () => {
-  // Match default 30d window
-  return new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  // Match 90-day persistent session policy for Customer, Admin, Super Admin & Staff
+  return new Date(Date.now() + REFRESH_TTL_MS);
 };
 
 module.exports = {
   ACCESS_EXPIRES_IN,
   REFRESH_EXPIRES_IN,
+  REFRESH_TTL_MS,
   hashToken,
   isAdminRole,
   generateAccessToken,
