@@ -507,6 +507,40 @@ const handleShadowfaxWebhook = async (req, res) => {
       payload: safePayload(req.body),
     });
 
+    // Safely update matching ShadowfaxShipment from verified provider event only
+    const awb = req.body?.awb_number ? String(req.body.awb_number).trim() : null;
+    const cOrderId = req.body?.client_order_id ? String(req.body.client_order_id).trim() : null;
+    if (awb || cOrderId) {
+      const shQuery = awb ? { awbNumber: awb } : { clientOrderId: cOrderId };
+      const shipment = await ShadowfaxShipment.findOne(shQuery);
+      if (shipment) {
+        const providerRaw = String(req.body?.status || req.body?.event || "").toUpperCase();
+        const statusMap = {
+          CREATED: "BOOKED",
+          NEW: "BOOKED",
+          PICKED: "PICKED_UP",
+          PICKED_UP: "PICKED_UP",
+          IN_TRANSIT: "IN_TRANSIT",
+          OFD: "OUT_FOR_DELIVERY",
+          OUT_FOR_DELIVERY: "OUT_FOR_DELIVERY",
+          DELIVERED: "DELIVERED",
+          CANCELLED: "CANCELLED",
+          CANCELED: "CANCELLED",
+        };
+        if (providerRaw) shipment.providerStatus = providerRaw;
+        if (statusMap[providerRaw]) shipment.status = statusMap[providerRaw];
+        if (req.body?.rider_name) shipment.riderName = String(req.body.rider_name);
+        if (req.body?.rider_contact) shipment.riderPhone = String(req.body.rider_contact);
+        shipment.trackingHistory.push({
+          status: shipment.status,
+          location: String(req.body?.location || ""),
+          remarks: `Verified webhook update: ${providerRaw || "EVENT"}`,
+          timestamp: new Date(),
+        });
+        await shipment.save();
+      }
+    }
+
     return res.json({ success: true, received: true });
   } catch {
     return res.status(500).json({ success: false, message: "Webhook error." });
