@@ -120,6 +120,7 @@ const ensureInvoiceForOrder = async (orderOrId) => {
         itemDiscountTotal,
         couponCode: order.couponCode || null,
         couponDiscount: Number(order.pricing?.discountAmount || 0),
+        platformFee: Number(order.pricing?.platformFee || 0),
         taxAmount: Number(order.pricing?.taxAmount || 0),
         packagingFee: Number(order.pricing?.packagingFee || 0),
         deliveryFee: Number(order.pricing?.deliveryFee || 0),
@@ -345,9 +346,9 @@ const generateInvoicePdfBuffer = (invoice) =>
         ? [[`Discount${p.couponCode ? ` (${p.couponCode})` : ""}`, `- ${formatInr(totalDiscount)}`, true]]
         : []),
       [`Delivery Charges${p.deliveryDistanceKm != null ? ` (${p.deliveryDistanceKm} km)` : ""}`, formatInr(p.deliveryFee), false],
+      ["Platform Fee", formatInr(p.platformFee), false],
       ["Packaging Charges", formatInr(p.packagingFee), false],
-      ["CGST", formatInr(cgst), false],
-      ["SGST", formatInr(sgst), false],
+      ["Tax", formatInr(totalTax), false],
     ];
 
     sumRows.forEach(([label, val, isDisc]) => {
@@ -416,7 +417,10 @@ const sendInvoiceEmail = async (invoice, recipientEmail) => {
   }
   const to = String(recipientEmail || invoice.customer?.email || "").trim();
   if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
-    return { sent: false, reason: "No valid recipient email address." };
+    return {
+      sent: false,
+      reason: "Add your email address to receive order updates.",
+    };
   }
 
   const pdfBuffer = await generateInvoicePdfBuffer(invoice);

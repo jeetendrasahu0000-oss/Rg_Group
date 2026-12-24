@@ -186,17 +186,19 @@ const InvoiceDocument = ({ invoice }) => {
           </span>
           <span className="tabular-nums text-[#1c1917]">{formatInr(p.deliveryFee)}</span>
         </div>
+        {Number(p.platformFee || 0) > 0 && (
+          <div className="flex justify-between gap-2">
+            <span className="text-[#44403c]">Platform Fee</span>
+            <span className="tabular-nums text-[#1c1917]">{formatInr(p.platformFee)}</span>
+          </div>
+        )}
         <div className="flex justify-between gap-2">
           <span className="text-[#44403c]">Packaging Charges</span>
           <span className="tabular-nums text-[#1c1917]">{formatInr(p.packagingFee)}</span>
         </div>
         <div className="flex justify-between gap-2">
-          <span className="text-[#44403c]">CGST</span>
-          <span className="tabular-nums text-[#1c1917]">{formatInr(cgst)}</span>
-        </div>
-        <div className="flex justify-between gap-2">
-          <span className="text-[#44403c]">SGST</span>
-          <span className="tabular-nums text-[#1c1917]">{formatInr(sgst)}</span>
+          <span className="text-[#44403c]">Tax</span>
+          <span className="tabular-nums text-[#1c1917]">{formatInr(totalTax)}</span>
         </div>
       </div>
 

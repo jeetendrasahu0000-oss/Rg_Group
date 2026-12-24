@@ -23,9 +23,70 @@ const Contact = () => {
     e.preventDefault();
     setSubmitting(true);
     setStatus({ type: "", text: "" });
+    const web3formsKey = String(import.meta.env.VITE_WEB3FORMS_ACCESS_KEY || "").trim();
+
     try {
-      const { data } = await api.post("/api/cms/contact", form);
-      setStatus({ type: "ok", text: data?.message || "Message received! Our team will contact you soon." });
+      // 1. Validate & save inquiry in MongoDB (Central Admin Support)
+      const { data } = await api.post("/api/cms/contact", {
+        ...form,
+        skipEmail: Boolean(web3formsKey),
+      });
+
+      let emailSent = Boolean(data?.emailSent);
+      let emailError = "";
+
+      // 2. Submit directly from browser to Web3Forms (required on Web3Forms Free Plan)
+      if (web3formsKey) {
+        try {
+          const emailRes = await fetch("https://api.web3forms.com/submit", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({
+              access_key: web3formsKey,
+              subject: `[Contact] ${form.subject?.trim() || "New Inquiry"} — ${form.name?.trim() || "Customer"}`,
+              from_name: form.name?.trim() || "RG Biryani King Website",
+              ...(form.email?.trim() ? { email: form.email.trim() } : {}),
+              name: form.name?.trim() || "",
+              phone: form.phone?.trim() || "",
+              message: [
+                "New Contact Inquiry — RG Biryani King",
+                `Name: ${form.name?.trim() || "-"}`,
+                `Mobile: ${form.phone?.trim() || "-"}`,
+                `Email: ${form.email?.trim() || "Not provided"}`,
+                `Subject: ${form.subject?.trim() || "General Enquiry"}`,
+                "",
+                "Message:",
+                form.message?.trim() || "-",
+              ].join("\n"),
+            }),
+          });
+          const emailData = await emailRes.json().catch(() => ({}));
+          if (emailRes.ok && emailData?.success === true) {
+            emailSent = true;
+          } else {
+            emailError = emailData?.message || "Email delivery failed.";
+          }
+        } catch (emailErr) {
+          emailError = emailErr?.message || "Could not reach Web3Forms.";
+        }
+      }
+
+      if (emailSent) {
+        setStatus({
+          type: "ok",
+          text: "Thank you! Your message has been saved and emailed to RG Biryani King Support.",
+        });
+      } else if (emailError) {
+        setStatus({
+          type: "ok",
+          text: `Your message has been saved in Support, but email alert could not be sent (${emailError}).`,
+        });
+      } else {
+        setStatus({
+          type: "ok",
+          text: data?.message || "Message received! Our team will contact you soon.",
+        });
+      }
       setForm({ name: "", email: "", phone: "", subject: "", message: "" });
     } catch (err) {
       setStatus({ type: "err", text: err?.userMessage || "Could not send message. Please try again." });

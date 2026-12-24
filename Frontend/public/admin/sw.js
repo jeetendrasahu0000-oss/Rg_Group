@@ -32,6 +32,8 @@ self.addEventListener("push", (event) => {
       scope: "admin",
       orderNumber: data.orderNumber || null,
       orderId: data.orderId || null,
+      apiBase: data.apiBase || null,
+      actionTokens: data.actionTokens || null,
     },
     actions: Array.isArray(data.actions) ? data.actions : [],
   };
@@ -42,9 +44,43 @@ self.addEventListener("push", (event) => {
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
   const info = event.notification.data || {};
+  const action = event.action || "view";
   let targetUrl = info.url && String(info.url).startsWith("/admin") ? info.url : "/admin";
 
-  if (event.action === "accept" && info.orderNumber) {
+  // Direct lock-screen Confirm / Cancel via single-use, short-lived server action token
+  if ((action === "confirm_order" || action === "cancel_order") && info.orderId && info.actionTokens) {
+    const actionToken =
+      action === "confirm_order" ? info.actionTokens.confirmToken : info.actionTokens.cancelToken;
+    const endpointBase = info.apiBase || "";
+    if (actionToken && endpointBase) {
+      event.waitUntil(
+        fetch(`${endpointBase}/api/orders/notification-action`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ orderId: info.orderId, action, token: actionToken }),
+        })
+          .then((res) => res.json().catch(() => ({})))
+          .then((json) => {
+            const msg = json?.message || (action === "confirm_order" ? "Order updated." : "Order cancellation processed.");
+            return self.registration.showNotification("RG Biryani King — Update", {
+              body: `#${info.orderNumber || ""}: ${msg}`,
+              icon: "/pwa-192x192.png",
+              tag: `order-action-${info.orderNumber || Date.now()}`,
+              data: { url: `/admin?tab=orders&order=${encodeURIComponent(info.orderNumber || "")}`, scope: "admin" },
+            });
+          })
+          .catch(() => {
+            if (self.clients.openWindow) {
+              return self.clients.openWindow(`/admin?tab=orders&order=${encodeURIComponent(info.orderNumber || "")}&action=${action}`);
+            }
+            return undefined;
+          })
+      );
+      return;
+    }
+  }
+
+  if (action === "accept" && info.orderNumber) {
     targetUrl = `/admin?tab=orders&order=${encodeURIComponent(info.orderNumber)}&action=accept`;
   }
 
@@ -55,7 +91,7 @@ self.addEventListener("notificationclick", (event) => {
           client.postMessage({
             type: "RG_OPEN_ORDER",
             orderNumber: info.orderNumber,
-            action: event.action || "view",
+            action,
           });
           return client.focus();
         }

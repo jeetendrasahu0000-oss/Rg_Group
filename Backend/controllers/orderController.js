@@ -1,7 +1,7 @@
 const crypto = require("crypto");
 const axios = require("axios");
 const mongoose = require("mongoose");
-const { Cart, Order, Payment, Address, Inventory, Coupon, ORDER_STATUSES } = require("../models/mongo");
+const { Cart, Order, Payment, Address, Inventory, Coupon, User, NotificationActionToken, ORDER_STATUSES } = require("../models/mongo");
 const { sendSuccess, sendError } = require("../utils/apiResponse");
 const { resolveEligibleOutlet, calculateCartPricing } = require("../services/checkoutService");
 const { getIO } = require("../sockets");
@@ -341,6 +341,7 @@ const createOrder = async (req, res, next) => {
         contactPhone: phone,
         pricing: {
           subtotal: computed.pricing.subtotal,
+          platformFee: computed.pricing.platformFee,
           packagingFee: computed.pricing.packagingFee,
           taxAmount: computed.pricing.taxAmount,
           deliveryFee: computed.pricing.deliveryFee,
@@ -643,6 +644,111 @@ const adminUpdateOrderStatus = async (req, res, next) => {
   }
 };
 
+/* ---- SECURE LOCK-SCREEN PUSH NOTIFICATION ACTION (SINGLE-USE TOKEN, ATOMIC) ---- */
+const handleNotificationAction = async (req, res) => {
+  try {
+    const { orderId, action, token } = req.body || {};
+    if (!orderId || !token || !["confirm_order", "cancel_order"].includes(action)) {
+      return sendError(res, "Invalid notification action request.", 400);
+    }
+    if (!mongoose.Types.ObjectId.isValid(orderId)) {
+      return sendError(res, "Invalid order identifier.", 400);
+    }
+
+    const tokenHash = crypto.createHash("sha256").update(String(token)).digest("hex");
+    const tokenDoc = await NotificationActionToken.findOne({ tokenHash, orderId, action });
+    if (!tokenDoc) {
+      return sendError(res, "Invalid or unauthorized action token.", 401);
+    }
+    if (tokenDoc.revokedAt) {
+      return sendError(res, "Action token has been revoked.", 401);
+    }
+    if (tokenDoc.usedAt) {
+      const latest = await Order.findById(orderId).select("orderNumber status").lean();
+      return sendError(
+        res,
+        `This notification action was already used. Current order status: ${latest?.status || "UNKNOWN"}.`,
+        409
+      );
+    }
+    if (new Date(tokenDoc.expiresAt) < new Date()) {
+      return sendError(res, "Notification action expired. Please open Central Admin Dashboard.", 401);
+    }
+
+    const admin = await User.findById(tokenDoc.adminUserId).select("name role isActive isBlocked").lean();
+    if (!admin || !admin.isActive || admin.isBlocked || !["admin", "super_admin", "outlet_manager"].includes(admin.role)) {
+      return sendError(res, "Admin account is no longer authorized.", 403);
+    }
+
+    const targetStatus = action === "confirm_order" ? "ORDER_ACCEPTED" : "CANCELLED";
+    const note =
+      action === "confirm_order"
+        ? `Confirmed from lock-screen push notification by ${admin.name || admin.role}`
+        : `Cancelled from lock-screen push notification by ${admin.name || admin.role}`;
+
+    // Atomic race-condition-proof update — mutually exclusive Confirm vs Cancel
+    const updatedOrder = await Order.findOneAndUpdate(
+      { _id: orderId, status: { $in: ["ORDER_PLACED", "PAYMENT_CONFIRMED"] } },
+      {
+        $set: {
+          status: targetStatus,
+          ...(action === "cancel_order" ? { cancellationReason: note } : {}),
+        },
+        $push: {
+          statusHistory: {
+            status: targetStatus,
+            note,
+            updatedBy: admin._id,
+            timestamp: new Date(),
+          },
+        },
+      },
+      { returnDocument: "after" }
+    );
+
+    // Mark both confirm & cancel tokens for this order+admin used so neither can replay
+    await NotificationActionToken.updateMany(
+      { orderId, usedAt: null },
+      { $set: { usedAt: new Date(), usedResult: updatedOrder ? targetStatus : "CONFLICT" } }
+    );
+
+    if (!updatedOrder) {
+      const current = await Order.findById(orderId).select("orderNumber status").lean();
+      return sendError(
+        res,
+        `Order already processed by another admin. Current status: ${current?.status || "UNKNOWN"}.`,
+        409
+      );
+    }
+
+    // Sync Admin Dashboards (stop ringtone) + notify customer
+    const io = getIO();
+    if (io) {
+      io.emit("order_alert_acknowledged", {
+        orderId: String(updatedOrder._id),
+        orderNumber: updatedOrder.orderNumber,
+        status: updatedOrder.status,
+        acknowledgedBy: admin.name || admin.role,
+        source: "push_notification",
+      });
+      io.to(`order:${String(updatedOrder._id)}`).emit("order_status_updated", {
+        orderId: String(updatedOrder._id),
+        orderNumber: updatedOrder.orderNumber,
+        status: updatedOrder.status,
+      });
+    }
+    sendCustomerOrderPush(updatedOrder, updatedOrder.status).catch(() => {});
+
+    return sendSuccess(
+      res,
+      { orderId: updatedOrder._id, orderNumber: updatedOrder.orderNumber, status: updatedOrder.status },
+      action === "confirm_order" ? "Order confirmed successfully!" : "Order cancelled successfully."
+    );
+  } catch (err) {
+    return sendError(res, err?.message || "Could not process notification action.", 500);
+  }
+};
+
 module.exports = {
   getCheckoutQuote,
   createOrder,
@@ -650,4 +756,5 @@ module.exports = {
   getOrderByIdOrNumber,
   adminListOrders,
   adminUpdateOrderStatus,
+  handleNotificationAction,
 };

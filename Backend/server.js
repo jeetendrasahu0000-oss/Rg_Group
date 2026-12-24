@@ -48,6 +48,9 @@ const loyaltyRoutes = require("./routes/loyaltyRoutes");
 const franchiseRoutes = require("./routes/franchiseRoutes");
 const deliveryPricingRoutes = require("./routes/deliveryPricingRoutes");
 const invoiceRoutes = require("./routes/invoiceRoutes");
+const donationRoutes = require("./routes/donationRoutes");
+const financeRoutes = require("./routes/financeRoutes");
+const paymentRoutes = require("./routes/paymentRoutes");
 const centralAdminRoutes = require("./routes/centralAdminRoutes");
 const shadowfaxRoutes = require("./routes/shadowfaxRoutes");
 const pushRoutes = require("./routes/pushRoutes");
@@ -72,7 +75,14 @@ app.set("trust proxy", 1);
 
 app.use(helmetMiddleware);
 app.use(corsMiddleware);
-app.use(express.json({ limit: "2mb" }));
+app.use(
+  express.json({
+    limit: "2mb",
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 app.use(mongoSanitizeMiddleware);
 app.use(cookieParser());
@@ -140,6 +150,9 @@ app.use("/api/loyalty", loyaltyRoutes);
 app.use("/api/franchise", franchiseRoutes);
 app.use("/api/delivery-pricing", deliveryPricingRoutes);
 app.use("/api/invoices", invoiceRoutes);
+app.use("/api/donations", donationRoutes);
+app.use("/api/finance", financeRoutes);
+app.use("/api/payments", paymentRoutes);
 app.use("/api/central-admin", centralAdminRoutes);
 app.use("/api/shadowfax", shadowfaxRoutes);
 app.use("/api/push", pushRoutes);

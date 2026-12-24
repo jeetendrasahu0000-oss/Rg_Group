@@ -157,8 +157,9 @@ const websiteSettingsSchema = new Schema(
       supportPolicy: { type: String, default: "" },
     },
     deliveryPricing: {
-      taxFlatInr: { type: Number, default: 0, min: 0 },
-      packagingFeeInr: { type: Number, default: 0, min: 0 },
+      platformFeeInr: { type: Number, default: 4, min: 0 },
+      taxFlatInr: { type: Number, default: 6, min: 0 },
+      packagingFeeInr: { type: Number, default: 7, min: 0 },
       freeDeliveryThreshold: { type: Number, default: 499, min: 0 },
       maxAutoDeliveryKm: { type: Number, default: 10, min: 1, max: 50 },
       baseDeliveryFee: { type: Number, default: 29, min: 0 },

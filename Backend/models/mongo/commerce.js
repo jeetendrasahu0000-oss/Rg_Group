@@ -94,6 +94,7 @@ const orderSchema = new Schema(
     contactPhone: { type: String, required: true },
     pricing: {
       subtotal: { type: Number, required: true, min: 0 },
+      platformFee: { type: Number, default: 0, min: 0 },
       packagingFee: { type: Number, default: 0, min: 0 },
       taxAmount: { type: Number, default: 0, min: 0 },
       deliveryFee: { type: Number, default: 0, min: 0 },

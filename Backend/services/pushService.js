@@ -1,10 +1,40 @@
+const crypto = require("crypto");
 const webpush = require("web-push");
 const {
   AdminPushSubscription,
   CustomerPushSubscription,
   CustomerNotificationPref,
   Notification,
+  NotificationActionToken,
 } = require("../models/mongo");
+
+const hashActionToken = (tok) =>
+  crypto.createHash("sha256").update(String(tok)).digest("hex");
+
+const issueActionTokensForAdmin = async (order, adminUserId) => {
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 min short-lived
+  const confirmRaw = crypto.randomBytes(24).toString("hex");
+  const cancelRaw = crypto.randomBytes(24).toString("hex");
+  await NotificationActionToken.insertMany([
+    {
+      tokenHash: hashActionToken(confirmRaw),
+      orderId: order._id,
+      orderNumber: order.orderNumber,
+      adminUserId,
+      action: "confirm_order",
+      expiresAt,
+    },
+    {
+      tokenHash: hashActionToken(cancelRaw),
+      orderId: order._id,
+      orderNumber: order.orderNumber,
+      adminUserId,
+      action: "cancel_order",
+      expiresAt,
+    },
+  ]);
+  return { confirmToken: confirmRaw, cancelToken: cancelRaw };
+};
 
 let configured = false;
 
@@ -76,7 +106,7 @@ const sendPushToSubscriptions = async (subscriptions, payload, ttlSeconds = 300)
 
 /**
  * Lock-screen-safe New Order push notification for authorized admins ONLY.
- * Never includes full customer delivery address or sensitive personal info.
+ * Issues short-lived, single-use per-admin action tokens for CONFIRM ORDER / CANCEL ORDER.
  */
 const sendNewOrderPush = async (order) => {
   try {
@@ -84,24 +114,69 @@ const sendNewOrderPush = async (order) => {
     const subs = await AdminPushSubscription.find({ isActive: true }).lean();
     if (!subs.length) return { ok: true, sent: 0, failed: 0, removed: 0 };
 
-    const payload = {
-      title: "NEW ORDER — RG BIRYANI KING",
-      body: `Order: ${order.orderNumber} | ₹${order.pricing?.grandTotal ?? 0} | ${order.paymentMethod || "COD"} | Tap to view`,
-      tag: `order-${order.orderNumber}`,
-      renotify: true,
-      requireInteraction: true,
-      url: `/admin?order=${encodeURIComponent(order.orderNumber)}`,
-      orderId: String(order._id),
-      orderNumber: order.orderNumber,
-      amount: order.pricing?.grandTotal ?? 0,
-      paymentMethod: order.paymentMethod || "COD",
-      actions: [
-        { action: "accept", title: "ACCEPT ORDER" },
-        { action: "view", title: "VIEW ORDER" },
-      ],
-    };
+    const items = Array.isArray(order.items) ? order.items : [];
+    const itemCount = items.reduce((s, i) => s + Number(i.quantity || 1), 0);
+    const shortItems = items
+      .slice(0, 2)
+      .map((i) => `${i.quantity || 1}x ${i.name}`)
+      .join(", ");
+    const custName = order.deliveryAddress?.recipientName || "Customer";
+    const apiBase = String(process.env.RENDER_EXTERNAL_URL || process.env.BACKEND_PUBLIC_URL || "").replace(/\/+$/, "");
 
-    return await sendPushToSubscriptions(subs, payload, 300);
+    let sent = 0;
+    let failed = 0;
+    let removed = 0;
+
+    await Promise.all(
+      subs.map(async (sub) => {
+        try {
+          const actionTokens = sub.adminUserId
+            ? await issueActionTokensForAdmin(order, sub.adminUserId).catch(() => null)
+            : null;
+          const payload = {
+            title: "RG BIRYANI KING — NEW ORDER RECEIVED!",
+            body: `#${order.orderNumber} • ${custName} • ₹${order.pricing?.grandTotal ?? 0} (${itemCount} items, ${order.paymentMethod || "COD"})${shortItems ? ` — ${shortItems}` : ""}`,
+            tag: `order-${order.orderNumber}`,
+            renotify: true,
+            requireInteraction: true,
+            url: `/admin?tab=orders&order=${encodeURIComponent(order.orderNumber)}`,
+            orderId: String(order._id),
+            orderNumber: order.orderNumber,
+            amount: order.pricing?.grandTotal ?? 0,
+            paymentMethod: order.paymentMethod || "COD",
+            apiBase: apiBase || null,
+            actionTokens,
+            actions: [
+              { action: "confirm_order", title: "CONFIRM ORDER" },
+              { action: "cancel_order", title: "CANCEL ORDER" },
+            ],
+          };
+          await webpush.sendNotification(
+            { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } },
+            JSON.stringify(payload),
+            { TTL: 300, urgency: "high" }
+          );
+          sent += 1;
+          await AdminPushSubscription.updateOne(
+            { _id: sub._id },
+            { $set: { lastSentAt: new Date(), lastError: null } }
+          );
+        } catch (err) {
+          failed += 1;
+          if (err?.statusCode === 404 || err?.statusCode === 410) {
+            await AdminPushSubscription.deleteOne({ _id: sub._id });
+            removed += 1;
+          } else {
+            await AdminPushSubscription.updateOne(
+              { _id: sub._id },
+              { $set: { lastError: String(err?.message || "Push delivery error").slice(0, 200) } }
+            );
+          }
+        }
+      })
+    );
+
+    return { ok: true, sent, failed, removed };
   } catch {
     return { ok: false, sent: 0 };
   }

@@ -46,6 +46,7 @@ import {
   Share2,
   XCircle,
   SlidersHorizontal,
+  Landmark,
 } from "lucide-react";
 
 import api, { API_BASE_URL } from "../services/api";
@@ -55,10 +56,12 @@ import InvoiceActions, { fetchInvoicePdfBlobUrl } from "../components/InvoiceAct
 import InvoiceDocument from "../components/InvoiceDocument";
 import ActionMenu from "../components/admin/ActionMenu";
 import AnalyticsOverview from "../components/admin/AnalyticsOverview";
+import FinancialSettlementDashboard from "../components/admin/FinancialSettlementDashboard";
 import AdminCatalog from "./AdminCatalog";
 import AdminCms from "./AdminCms";
 import Support from "./Support";
 import logo from "../assets/logo.png";
+import orderRingtoneUrl from "../assets/ringtone/gr0za-food-food-logo-638398.mp3";
 
 const ALL_ROLES = [
   "customer",
@@ -69,82 +72,52 @@ const ALL_ROLES = [
   "support_staff",
 ];
 
-// Unique RG Biryani King Royal Indian musical ringtone (Raag Bhupali pentatonic motif)
-// Plays continuously for 30s per cycle and stops immediately when stopRing() is called.
-let activeRingCtx = null;
+// Real downloaded RG Biryani King ringtone (Frontend/src/assets/ringtone/gr0za-food-food-logo-638398.mp3)
+// Loops continuously for at least 30s per cycle until admin confirms, cancels, or acknowledges the order.
+let activeRingAudio = null;
 let activeRingTimers = [];
 
 const getStoredRingVolume = () => {
   try {
     const v = Number(localStorage.getItem("rg_admin_ring_volume"));
-    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.7;
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.8;
   } catch {
-    return 0.7;
+    return 0.8;
   }
 };
 
 const stopRing = () => {
   activeRingTimers.forEach((t) => clearTimeout(t));
   activeRingTimers = [];
-  if (activeRingCtx) {
+  if (activeRingAudio) {
     try {
-      activeRingCtx.close();
+      activeRingAudio.pause();
+      activeRingAudio.currentTime = 0;
     } catch {
       // ignore
     }
-    activeRingCtx = null;
+    activeRingAudio = null;
   }
 };
 
 const playRing = (durationMs = 30000) => {
   try {
     stopRing();
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    activeRingCtx = ctx;
-    const vol = Math.max(0.02, getStoredRingVolume() * 0.16);
+    const audio = new Audio(orderRingtoneUrl);
+    audio.loop = true; // Loop automatically if audio file is shorter than 30s
+    audio.volume = Math.max(0.05, Math.min(1, getStoredRingVolume()));
+    activeRingAudio = audio;
 
-    // Raag Bhupali ascending/descending notes (Sa Re Ga Pa Dha Sa' Dha Pa Ga Re Sa)
-    const motif = [
-      [261.63, 0.24], [293.66, 0.24], [329.63, 0.28], [392.00, 0.34],
-      [440.00, 0.28], [523.25, 0.45], [440.00, 0.24], [392.00, 0.30],
-      [329.63, 0.26], [293.66, 0.24], [261.63, 0.55], [0, 0.65],
-    ];
-    const motifSecs = motif.reduce((s, [, d]) => s + d, 0);
-    const totalSecs = Math.max(4, durationMs / 1000);
-    let offset = ctx.currentTime + 0.02;
-    const endAt = ctx.currentTime + totalSecs;
-
-    while (offset < endAt) {
-      for (const [freq, dur] of motif) {
-        if (offset >= endAt) break;
-        if (freq > 0) {
-          const osc = ctx.createOscillator();
-          const harm = ctx.createOscillator();
-          const gain = ctx.createGain();
-          osc.type = "triangle";
-          harm.type = "sine";
-          osc.frequency.setValueAtTime(freq, offset);
-          harm.frequency.setValueAtTime(freq * 1.5, offset); // soft tanpura fifth
-          gain.gain.setValueAtTime(0.0001, offset);
-          gain.gain.exponentialRampToValueAtTime(vol, offset + 0.03);
-          gain.gain.exponentialRampToValueAtTime(0.0001, offset + dur);
-          osc.connect(gain);
-          harm.connect(gain);
-          gain.connect(ctx.destination);
-          osc.start(offset);
-          harm.start(offset);
-          osc.stop(offset + dur + 0.02);
-          harm.stop(offset + dur + 0.02);
-        }
-        offset += dur;
-      }
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch(() => {
+        // Browser autoplay blocked until admin clicks Enable Sound
+      });
     }
 
     const cleanup = setTimeout(() => {
-      if (activeRingCtx === ctx) stopRing();
-    }, durationMs + 150);
+      if (activeRingAudio === audio) stopRing();
+    }, Math.max(30000, durationMs) + 150);
     activeRingTimers.push(cleanup);
   } catch {
     // autoplay blocked until user gesture
@@ -641,6 +614,7 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
       title: "Finance & Growth",
       items: [
         { id: "payments", label: "Payments", icon: CreditCard },
+        { id: "settlements", label: "Financial Settlement", icon: Landmark },
         { id: "billing", label: "Billing & Invoices", icon: ReceiptText },
         { id: "coupons", label: "Offers & Coupons", icon: Tag },
         { id: "loyalty", label: "Loyalty & Rewards", icon: Gift },
@@ -2020,6 +1994,9 @@ const AdminDashboard = ({ initialSection = "dashboard" }) => {
               )}
             </div>
           )}
+
+          {/* 7A. FINANCIAL SETTLEMENT (RAZORPAY + SHADOWFAX) */}
+          {tab === "settlements" && <FinancialSettlementDashboard />}
 
           {/* 7. PAYMENTS */}
           {tab === "payments" && (

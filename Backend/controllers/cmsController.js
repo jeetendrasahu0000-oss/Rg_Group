@@ -581,17 +581,24 @@ const submitContactInquiry = async (req, res, next) => {
       userId: req.user?.id || null,
     });
 
-    const emailResult = await sendContactInquiryEmail(inquiry).catch((e) => ({
-      sent: false,
-      reason: e?.message || "Email dispatch failed.",
-    }));
+    const skipEmail = req.body?.skipEmail === true;
+    const emailResult = skipEmail
+      ? { sent: false, skippedByClient: true, reason: "Submitted directly from browser via Web3Forms." }
+      : await sendContactInquiryEmail(inquiry).catch((e) => ({
+          sent: false,
+          reason: e?.message || "Email dispatch failed.",
+        }));
 
     return sendSuccess(
       res,
-      { inquiryId: inquiry._id, emailSent: Boolean(emailResult.sent), emailNote: emailResult.sent ? "Admin notified via Web3Forms." : emailResult.reason },
+      {
+        inquiryId: inquiry._id,
+        emailSent: Boolean(emailResult.sent),
+        emailNote: emailResult.sent ? "Admin notified via Web3Forms." : emailResult.reason,
+      },
       emailResult.sent
         ? "Thank you! Your message has been saved and emailed to RG Biryani King Support."
-        : "Your message has been saved in Support! (Email notification pending Web3Forms configuration.)",
+        : "Your message has been saved in Support!",
       201
     );
   } catch (err) {

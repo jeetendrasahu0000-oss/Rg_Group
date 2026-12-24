@@ -59,6 +59,7 @@ const invoiceSchema = new Schema(
       itemDiscountTotal: { type: Number, default: 0, min: 0 },
       couponCode: { type: String, default: null },
       couponDiscount: { type: Number, default: 0, min: 0 },
+      platformFee: { type: Number, default: 0, min: 0 },
       taxAmount: { type: Number, default: 0, min: 0 },
       packagingFee: { type: Number, default: 0, min: 0 },
       deliveryFee: { type: Number, default: 0, min: 0 },

@@ -7,8 +7,9 @@ const {
   evaluateDeliverySlab,
 } = require("./routingService");
 
-const DEFAULT_TAX_FLAT = 0; // Tax: ₹0 (user requested)
-const DEFAULT_PACKAGING_FEE = 0; // Packaging Fee: ₹0 (user requested)
+const DEFAULT_PLATFORM_FEE = 4; // Platform Fee: ₹4 fixed per eligible order
+const DEFAULT_PACKAGING_FEE = 7; // Packaging Fee: ₹7 fixed per eligible order
+const DEFAULT_TAX_FLAT = 6; // Fixed Tax: ₹6 per eligible order
 const DEFAULT_FREE_DELIVERY_THRESHOLD = 499;
 const DEFAULT_BASE_DELIVERY_FEE = 29;
 const DEFAULT_FREE_RADIUS_KM = 3;
@@ -22,6 +23,7 @@ const getDeliveryPricingRules = async () => {
       .lean();
     const dp = settings?.deliveryPricing || {};
     return {
+      platformFeeInr: dp.platformFeeInr ?? DEFAULT_PLATFORM_FEE,
       taxFlatInr: dp.taxFlatInr ?? DEFAULT_TAX_FLAT,
       packagingFeeInr: dp.packagingFeeInr ?? DEFAULT_PACKAGING_FEE,
       freeDeliveryThreshold: dp.freeDeliveryThreshold ?? DEFAULT_FREE_DELIVERY_THRESHOLD,
@@ -37,6 +39,7 @@ const getDeliveryPricingRules = async () => {
     };
   } catch {
     return {
+      platformFeeInr: DEFAULT_PLATFORM_FEE,
       taxFlatInr: DEFAULT_TAX_FLAT,
       packagingFeeInr: DEFAULT_PACKAGING_FEE,
       freeDeliveryThreshold: DEFAULT_FREE_DELIVERY_THRESHOLD,
@@ -218,6 +221,7 @@ const calculateCartPricing = async ({ rawItems = [], outlet, couponCode = null, 
       unavailableItems: [],
       pricing: {
         subtotal: 0,
+        platformFee: 0,
         packagingFee: 0,
         deliveryFee: 0,
         taxAmount: 0,
@@ -344,6 +348,7 @@ const calculateCartPricing = async ({ rawItems = [], outlet, couponCode = null, 
       };
 
   const deliveryFee = subtotal > 0 ? slabEval.deliveryFee : 0;
+  const platformFee = subtotal > 0 ? rules.platformFeeInr : 0;
   const packagingFee = subtotal > 0 ? rules.packagingFeeInr : 0;
   const taxAmount = subtotal > 0 ? rules.taxFlatInr : 0;
 
@@ -356,7 +361,7 @@ const calculateCartPricing = async ({ rawItems = [], outlet, couponCode = null, 
 
   const discountAmount = couponResult.valid ? couponResult.discountAmount : 0;
   const grandTotal = round2(
-    Math.max(0, subtotal + packagingFee + deliveryFee + taxAmount - discountAmount)
+    Math.max(0, subtotal + platformFee + packagingFee + deliveryFee + taxAmount - discountAmount)
   );
 
   return {
@@ -364,6 +369,7 @@ const calculateCartPricing = async ({ rawItems = [], outlet, couponCode = null, 
     unavailableItems,
     pricing: {
       subtotal,
+      platformFee,
       packagingFee,
       deliveryFee,
       deliveryDistanceKm: hasExactDistance ? outlet.distanceKm : null,

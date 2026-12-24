@@ -7,9 +7,13 @@ const {
   getOrderByIdOrNumber,
   adminListOrders,
   adminUpdateOrderStatus,
+  handleNotificationAction,
 } = require("../controllers/orderController");
 
 const router = express.Router();
+
+// Single-use token-authenticated lock-screen push notification action (no permanent JWT needed)
+router.post("/notification-action", handleNotificationAction);
 
 router.use(authMiddleware);
 

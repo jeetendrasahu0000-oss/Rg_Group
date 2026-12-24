@@ -9,6 +9,9 @@ const integration = require("./integration");
 const shadowfax = require("./shadowfax");
 const push = require("./push");
 const customerPush = require("./customerPush");
+const notificationAction = require("./notificationAction");
+const donation = require("./donation");
+const finance = require("./finance");
 
 module.exports = {
   ...core,
@@ -22,4 +25,7 @@ module.exports = {
   ...shadowfax,
   ...push,
   ...customerPush,
+  ...notificationAction,
+  ...donation,
+  ...finance,
 };

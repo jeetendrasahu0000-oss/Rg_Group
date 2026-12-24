@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import { Eye, FileDown, Printer, Share2, Mail } from "lucide-react";
 import api from "../services/api";
 
@@ -190,8 +190,16 @@ const InvoiceActions = ({
         )}
       </div>
       {msg && (
-        <span className={`text-[10px] font-medium ${isError ? "text-red-600" : "text-[#15803d]"}`}>
+        <span className={`text-[11px] font-medium ${isError ? "text-red-600" : "text-[#15803d]"}`}>
           {msg}
+          {isError && /email address/i.test(msg) && (
+            <>
+              {" "}
+              <Link to="/profile" className="underline text-[#790d16] hover:text-[#5a0a11]">
+                Go to Profile
+              </Link>
+            </>
+          )}
         </span>
       )}
     </div>

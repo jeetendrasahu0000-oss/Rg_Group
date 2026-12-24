@@ -33,6 +33,7 @@ const Faq = lazy(() => import("./pages/Faq"));
 const LegalPage = lazy(() => import("./pages/LegalPage"));
 const NotFound = lazy(() => import("./pages/NotFound"));
 const InvoiceView = lazy(() => import("./pages/InvoiceView"));
+const DonateParcel = lazy(() => import("./pages/DonateParcel"));
 const AiAssistantWidget = lazy(() => import("./components/AiAssistantWidget"));
 const PwaInstallPrompt = lazy(() => import("./components/PwaInstallPrompt"));
 
@@ -64,6 +65,7 @@ function App() {
                   <Route path="/about" element={<About />} />
                   <Route path="/contact" element={<Contact />} />
                   <Route path="/franchise" element={<Franchise />} />
+                  <Route path="/donate" element={<DonateParcel />} />
                   <Route path="/faq" element={<Faq />} />
                   <Route path="/privacy-policy" element={<LegalPage type="privacy" />} />
                   <Route path="/terms" element={<LegalPage type="terms" />} />
